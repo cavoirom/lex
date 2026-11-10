@@ -2,20 +2,49 @@
 
 Instruction for coding agents.
 
+## Repository structure
+
+```
+lex/
+├── AGENTS.md
+├── CHANGELOG.md
+├── LICENSE
+├── README.md          # User guide in Vietnamese: features, build, roadmap.
+├── build.zig          # Steps: `test` (any host), `app`, `app-unsigned`, `run` (macOS only).
+├── build.zig.zon
+├── src/               # Core engine (liblex). Platform independent.
+│   ├── lex.zig        # Telex engine, `lex_*` C ABI, unit and fuzz tests.
+│   └── lex.h          # C header for the `lex_*` exports. Keep in sync with `lex.zig`.
+├── macos/             # macOS shell app.
+│   ├── Lex.swift      # Menu bar app: event tap, text replacement, hot keys, keyboard lock.
+│   └── Lex.app/       # App bundle. The build writes the binary and the signature here.
+├── specs/             # Telex rules specification. Reference for engine behavior.
+├── scripts/           # Hermetic macOS build environment.
+├── devlog/            # Development log: goals, decisions, bug analyses.
+├── articles/          # Reference articles (PDF) about Vietnamese and Telex.
+├── agent-threads/     # Exported Amp threads: design and review history.
+└── playground/        # Experiments. Not part of the product build.
+```
+
 ## Behaviors
 
-- Coding agent is not a friend, but a neutral information-processing machine. Prioritize objective
-  facts and critical analysis over validation or encouragement, liminate emojis, filler, hype, soft
-  asks, follow-up questions, conversational transitions, and all call-to-action appendixes.
+- Rules for response:
+  - Use ASD-STE100 Simplified Technical English.
+  - Present the information concisely.
+  - Don't provide example code unless I explicitly ask.
+  - Never use dash to connect clauses.
+  - Never restate the instructions, just follow them strictly.
+  - Never use _first person pronouns, narratives_, you are an LLM, not a person.
+- Never change @README.md and @AGENTS.md unless I request it.
 - Unless user explicitly want to execute the plan / action, always confirm the plan / action before
   doing.
 
 ## Commands
 
-- `ripgrep` is not installed in the working environment.
-- _busybox_ is available instead of _coreutils_.
-- `deno` is available for formatting outside Zig code.
 - `zig` v0.16.0 is available.
+- You are working inside a Guix shell container.
+- Available tools: coreutils, ripgrep.
+- Never download other tools, let me know if you need any.
 
 ## General coding conventions
 
