@@ -117,8 +117,12 @@ private final class LexEngine {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let accessibility_selection_replacement_applications: Set<String> = [
+    static let accessibility_selection_replacement_applications: Set<String> = [
         "com.apple.Safari",
+    ]
+    static let per_character_replacement_applications: Set<String> = [
+        "org.ladybird.Ladybird",
+        "org.ladybird.Ladybird.Development",
     ]
 
     let engine = LexEngine()
@@ -674,7 +678,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         ) == .success
     }
 
-    func accessibility_selection_replacement_application() -> AXUIElement? {
+    func focused_application() -> (element: AXUIElement, bundle_identifier: String)? {
         var focused_application_value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             system_wide_accessibility_element,
@@ -692,13 +696,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 let application = NSRunningApplication(
                     processIdentifier: process_identifier
                 ),
-                let bundle_identifier = application.bundleIdentifier,
-                Self.accessibility_selection_replacement_applications.contains(
-                    bundle_identifier
-                ) else {
+                let bundle_identifier = application.bundleIdentifier else {
             return nil
         }
-        return focused_application
+        return (focused_application, bundle_identifier)
     }
 
     func replace_using_accessibility_selection(
@@ -726,7 +727,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func replace_using_synthetic_backspaces(
         proxy: CGEventTapProxy,
-        backspace_count: Int
+        backspace_count: Int,
+        per_character: Bool
     ) -> Bool {
         guard let synthetic_event_source = self.synthetic_event_source else {
             return false
@@ -745,16 +747,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         self.engine.compose_replacement { replacement in
-            if let synthetic_characters_down = CGEvent(
-                keyboardEventSource: synthetic_event_source,
-                virtualKey: 0,
-                keyDown: true
-            ) {
-                synthetic_characters_down.keyboardSetUnicodeString(
-                    stringLength: replacement.count,
-                    unicodeString: replacement.baseAddress!
-                )
-                synthetic_characters_down.tapPostEvent(proxy)
+            // Ladybird reads one code point per event. Lex emits one UTF-16 unit per letter.
+            let event_length = per_character ? 1 : replacement.count
+            for offset in stride(from: 0, to: replacement.count, by: event_length) {
+                if let synthetic_characters_down = CGEvent(
+                    keyboardEventSource: synthetic_event_source,
+                    virtualKey: 0,
+                    keyDown: true
+                ) {
+                    synthetic_characters_down.keyboardSetUnicodeString(
+                        stringLength: event_length,
+                        unicodeString: replacement.baseAddress!.advanced(by: offset)
+                    )
+                    synthetic_characters_down.tapPostEvent(proxy)
+                }
             }
         }
         return true
@@ -1021,21 +1027,38 @@ private func event_tap_callback(
                     return Unmanaged.passUnretained(event)
                 }
 
-                if let accessibility_application = app_delegate
-                    .accessibility_selection_replacement_application() {
+                let focused_application = app_delegate.focused_application()
+                if let accessibility_application = focused_application,
+                        AppDelegate.accessibility_selection_replacement_applications.contains(
+                            accessibility_application.bundle_identifier
+                        ) {
                     if !app_delegate.replace_using_accessibility_selection(
                         event: event,
-                        accessibility_application: accessibility_application,
+                        accessibility_application: accessibility_application.element,
                         backspace_count: backspace_count
                     ) {
                         app_delegate.engine.reset()
                         return Unmanaged.passUnretained(event)
                     }
                     return Unmanaged.passUnretained(event)
+                } else if let focused_application,
+                        AppDelegate.per_character_replacement_applications.contains(
+                            focused_application.bundle_identifier
+                        ) {
+                    if !app_delegate.replace_using_synthetic_backspaces(
+                        proxy: proxy,
+                        backspace_count: backspace_count,
+                        per_character: true
+                    ) {
+                        app_delegate.engine.reset()
+                        return Unmanaged.passUnretained(event)
+                    }
+                    return nil
                 } else {
                     if !app_delegate.replace_using_synthetic_backspaces(
                         proxy: proxy,
-                        backspace_count: backspace_count
+                        backspace_count: backspace_count,
+                        per_character: false
                     ) {
                         app_delegate.engine.reset()
                         return Unmanaged.passUnretained(event)
