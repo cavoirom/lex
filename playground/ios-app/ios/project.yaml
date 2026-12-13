@@ -3,15 +3,19 @@ name: Lex
 options:
   bundleIdPrefix: com.cavoirom.lex
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "27.0"
   createIntermediateGroups: true
   generateEmptyDirectories: true
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    # iPhone only (the experiment targets iPhone 11 Pro).
+    # iPhone only.
     TARGETED_DEVICE_FAMILY: "1"
+    # liblex has only an arm64 simulator slice (Apple Silicon Macs). A generic
+    # simulator destination builds every arch in ARCHS_STANDARD (arm64 x86_64),
+    # so exclude x86_64 or the Keyboard link fails on missing lex_* symbols.
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     # Default to automatic signing; for device builds set DEVELOPMENT_TEAM on
@@ -46,6 +50,12 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

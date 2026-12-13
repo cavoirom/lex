@@ -2,15 +2,13 @@ const std = @import("std");
 const OptimizeMode = std.builtin.OptimizeMode;
 
 pub fn build(b: *std.Build) void {
-    // Production builds always use ReleaseSafe (see repo AGENTS.md).
+    // Keep safety checks in the playground engine.
     const optimize: OptimizeMode = .ReleaseSafe;
 
     const is_macos = b.graph.host.result.os.tag == .macos;
 
-    // iOS deployment target: 26.0 (matches xcodegen deploymentTarget and the
-    // device under test, iPhone 11 Pro). Both the Zig slices and the Xcode
-    // targets must agree on this.
-    const ios_version: std.SemanticVersion = .{ .major = 26, .minor = 0, .patch = 0 };
+    // Match the XcodeGen deployment target for both slices.
+    const ios_version: std.SemanticVersion = .{ .major = 27, .minor = 0, .patch = 0 };
 
     // liblex is a pure-Zig static library exposing a C ABI; it has no libc or
     // Apple-SDK dependency, so both iOS slices cross-compile cleanly on Linux.
@@ -77,7 +75,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_lib_tests = b.addRunArtifact(lib_tests);
-    const test_step = b.step("test", "Run liblex unit tests on the host");
+    const test_step = b.step("test", "Run engine tests and, on macOS, keyboard layout tests");
     test_step.dependOn(&run_lib_tests.step);
 
     const xcframework_step = b.step("xcframework", "Build liblex.xcframework (macOS only)");
@@ -95,6 +93,14 @@ pub fn build(b: *std.Build) void {
     }
 
     // --- macOS-only pipeline ---
+
+    const layout_tests = b.addSystemCommand(&.{"swiftc"});
+    layout_tests.addFileArg(b.path("ios/Keyboard.swift"));
+    layout_tests.addFileArg(b.path("test_ui/main.swift"));
+    layout_tests.addArg("-o");
+    const run_layout_tests = std.Build.Step.Run.create(b, "test keyboard layout");
+    run_layout_tests.addFileArg(layout_tests.addOutputFileArg("keyboard-layout-tests"));
+    test_step.dependOn(&run_layout_tests.step);
 
     // Re-pack each archive with the system `ar` (Apple's linker rejects
     // non-8-byte-aligned archive members produced by Zig), then assemble the
@@ -123,7 +129,7 @@ pub fn build(b: *std.Build) void {
     xcframework_step.dependOn(&xcframework.step);
 
     // Generate the Xcode project from project.yaml and build the app + keyboard
-    // extension for the iPhone 11 Pro simulator (no code signing required).
+    // extension for the simulator (no code signing required).
     const app = b.addSystemCommand(&.{
         "/bin/sh", "-c",
         \\set -e
@@ -133,7 +139,7 @@ pub fn build(b: *std.Build) void {
         \\  -scheme Lex \
         \\  -configuration Debug \
         \\  -sdk iphonesimulator \
-        \\  -destination 'platform=iOS Simulator,name=iPhone 11 Pro' \
+        \\  -destination 'generic/platform=iOS Simulator' \
         \\  -derivedDataPath ios/build \
         \\  CODE_SIGNING_ALLOWED=NO \
         \\  build

@@ -1,222 +1,190 @@
-# ios-app — Lex iOS keyboard extension
+# Lex for iPhone
 
-An iOS custom keyboard for the Lex Telex Vietnamese input engine. It adapts the
-macOS app's idea — engine-driven synthetic-backspace + replacement
-reconciliation with `liblex` as the single source of truth — to a custom
-keyboard extension. There is no `CGEventTap`: the extension *is* the keyboard,
-so it reconciles against the host text field through `UITextDocumentProxy`
-(`insertText` / `deleteBackward`) instead of synthesising key events.
+Lex is a Vietnamese Telex keyboard for **iOS 27.0 or later**. It uses the English QWERTY layout
+with separate number and symbol keys. Telex is always on. Use the globe key to switch to another
+keyboard for plain English. Lex has no predictive text or autocorrection and requires no Full Access.
 
-## Architecture
+Install **Lex.app** to get the keyboard extension. The app only shows setup instructions.
+To test typing, enable the keyboard in Settings and use an app such as Notes.
 
-```
-╭──────────────────────────────────────────────────────────╮
-│ KeyboardView (UIKit)  — from-scratch US-QWERTY, 3 planes  │
-╰───────────────┬──────────────────────────────────────────╯
-                │ KeyAction (tap events)
-╭───────────────▼──────────────────────────────────────────╮
-│ KeyboardViewController (UIInputViewController)             │
-│  reconciliation: delete N + insert composed replacement   │
-╰───────────────┬───────────────────────┬──────────────────╯
-        C ABI   │                        │ textDocumentProxy
-╭───────────────▼─────────╮   ╭──────────▼──────────────────╮
-│ LexEngine (Swift wrap)  │   │ host app text field          │
-│ over liblex C ABI       │   ╰──────────────────────────────╯
-╰─────────────────────────╯
-```
+## Prepare the build environment
 
-- The engine knows nothing about iOS; the UI knows nothing about Telex; the
-  view controller is the only place that reconciles engine state with text
-  proxy operations.
-- Per letter tap (ASCII a–z/A–Z): feed the engine, `deleteBackward` the
-  engine-reported synthetic-backspace count, then insert the composed
-  replacement. Digits/symbols/space/return reset the composition and insert
-  literally. Lex is always Telex; to type plain Latin or another language the
-  user switches keyboards with the globe key.
-- An external-change guard (compare `documentContextBeforeInput` against the
-  suffix we believe we own) resets the engine when the cursor or text moves
-  under us. The keyboard is **not** reset on every `textDidChange`, which would
-  break multi-key composition.
+Run all commands from `playground/ios-app`, the directory that contains this README.
 
-## Project layout
+| Task | Requirements |
+| --- | --- |
+| Test the engine or build the iOS libraries | Linux or macOS with Zig. The project specifies 0.15.2 as the minimum. The engine also builds with 0.16.0. |
+| Test the Swift layout | macOS with `swiftc` and Core Graphics. No simulator or signing account is necessary. |
+| Build the app and extension | Apple silicon Mac, Xcode 27 with the iOS 27 SDK, and XcodeGen. The simulator library supports arm64 only. |
+| Install on an iPhone | An iPhone running iOS 27 or later, an Apple Account in Xcode, and Developer Mode on the phone. |
 
-```
-playground/ios-app/
-├── src/                  # liblex snapshot (lex.zig + lex.h), self-contained
-├── ios/
-│   ├── Lex.swift         # container app (enable-instructions only)
-│   ├── Keyboard.swift    # extension: UIInputViewController + UI + engine wrap
-│   ├── project.yaml      # xcodegen spec (app + app-extension)
-│   ├── Generated/        # xcodegen-injected Info.plists (generated)
-│   └── Lex.xcodeproj/    # xcodegen output (generated)
-├── build.zig / build.zig.zon
-└── README.md
-```
-
-`liblex` is immutable upstream (`../../src`). `src/` here is a self-contained
-snapshot of that engine; do not edit it.
-
-## Prerequisites
-
-- **Zig 0.15.2** (`.tool-versions`). Builds the `liblex` iOS slices; works on
-  Linux and macOS.
-- **macOS + Xcode 26** (iOS 26 SDK) for the app/extension build and the
-  XCFramework.
-- **XcodeGen** (`brew install xcodegen`) — generates the `.xcodeproj` so Xcode
-  the IDE is never required.
-- Target: **iPhone 11 Pro, iOS 26** (simulator and device). Dev machine for the
-  Apple steps is assumed to be Apple Silicon (M1 Pro).
-
-## Build
-
-### On Linux (engine only)
+Check the [macOS requirements for your Xcode version][xcode]. Open Xcode once to finish setup.
+Install XcodeGen with `brew install xcodegen` if needed. Check the active tools:
 
 ```sh
-zig build          # cross-compiles liblex device + simulator slices
-zig build test     # runs the liblex unit tests on the host
+zig version
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-version
+xcodegen --version
 ```
 
-This produces, under `zig-out/`:
-`lib/ios-device/liblex.a`, `lib/ios-sim/liblex.a`, `include/lex.h`.
-The Xcode-dependent steps print a notice and do nothing on Linux.
+## Run automated tests
 
-### On macOS (full app)
+```sh
+zig build test --summary all
+```
 
-One command does slices → XCFramework → project generation → simulator build:
+On both platforms, this runs the Zig engine tests. On macOS, it also compiles
+[the Swift tests](test_ui/main.swift) with the layout code from [Keyboard.swift](ios/Keyboard.swift).
+The tests check key positions, gaps between rows, slide correction, field layouts and invalid sizes.
+They do not start UIKit or test keyboard presentation.
+
+On Linux, `zig build` also produces both arm64 archives under `zig-out/lib/ios-device/` and
+`zig-out/lib/ios-sim/`, plus `zig-out/include/lex.h`. The `app` and `xcframework` steps only print
+a notice on Linux. Continue on macOS to install Lex.
+
+## Choose an installation target
+
+### Simulator: unsigned Debug build
+
+Install an iOS 27 simulator runtime in Xcode. Build Lex and list the available devices:
 
 ```sh
 zig build app
+xcrun simctl list devices available
 ```
 
-Equivalent explicit steps:
+`zig build app` creates the XCFramework, generates the Xcode project and builds the app and
+extension for a generic iOS Simulator destination. It does not start a simulator or install Lex.
+
+Copy the UDID of an available iPhone simulator running iOS 27 into `SIM_UDID`. Use the same
+Terminal session for the remaining commands. `bootstatus -b` starts the device if necessary.
 
 ```sh
-# 1. Build the liblex iOS slices (device + simulator).
-zig build
-
-# 2. Assemble liblex.xcframework (repacks archives with Apple's ar, then
-#    xcodebuild -create-xcframework). Output: zig-out/liblex.xcframework
-zig build xcframework
-
-# 3. Generate the Xcode project from the spec.
-cd ios && xcodegen generate --spec project.yaml && cd ..
-
-# 4. Build the app + keyboard extension for the iPhone 11 Pro simulator.
-xcodebuild \
-  -project ios/Lex.xcodeproj \
-  -scheme Lex \
-  -configuration Debug \
-  -sdk iphonesimulator \
-  -destination 'platform=iOS Simulator,name=iPhone 11 Pro' \
-  -derivedDataPath ios/build \
-  CODE_SIGNING_ALLOWED=NO \
-  build
-```
-
-### Run in the simulator
-
-```sh
-xcrun simctl boot "iPhone 11 Pro"
+SIM_UDID='REPLACE_WITH_SIMULATOR_UDID'
+xcrun simctl bootstatus "$SIM_UDID" -b
 open -a Simulator
-xcrun simctl install booted \
-  ios/build/Build/Products/Debug-iphonesimulator/Lex.app
-xcrun simctl launch booted com.cavoirom.lex.ios
+xcrun simctl install "$SIM_UDID" ios/build/Build/Products/Debug-iphonesimulator/Lex.app
+xcrun simctl launch "$SIM_UDID" com.cavoirom.lex.ios
 ```
 
-Enable the keyboard inside the simulator: **Settings → General → Keyboard →
-Keyboards → Add New Keyboard… → Lex**. Then in any text field long-press the
-globe key and pick Lex. Lex always types Vietnamese (Telex); switch keyboards
-with the globe key to type anything else.
+Continue to [Enable Lex](#enable-lex). If the software keyboard stays hidden, turn off
+**I/O → Keyboard → Connect Hardware Keyboard** in Simulator.
 
-### Build for a device (iPhone 11 Pro)
+### iPhone 11 Pro: signed Release build
 
-Device builds require code signing. Provide your Apple development team's
-certificate subject `OU` as `DEVELOPMENT_TEAM` and let Xcode manage signing
-automatically:
+Use a physical phone to check startup, flicker and typing with two thumbs. This path does not
+require a simulator build.
+
+1. Sign in to Xcode with an Apple Account. A [Personal Team][account] is sufficient for local testing.
+2. Connect the unlocked iPhone to the Mac, trust the Mac and [pair the device in Xcode][devices].
+3. On the phone, open **Settings → Privacy & Security → Developer Mode**. Turn it on, restart the
+   phone and confirm. Keep the phone unlocked during installation.
+4. Find the phone's UDID and the Team ID for signing:
 
 ```sh
+xcrun xctrace list devices
+security find-certificate -c 'Apple Development' -p ~/Library/Keychains/login.keychain-db |
+  openssl x509 -noout -subject -nameopt sep_multiline
+```
+
+Use the UDID under **Devices**, not **Simulators**. Use the `OU` value from the certificate for
+your team. If you have several certificates, replace `Apple Development` with the full certificate
+name. If you have none, create an Apple Development certificate in Xcode under **Manage Certificates**.
+
+Replace both values below. Run the commands in the same Terminal session. The device destination
+lets Xcode register the phone and sign both the app and its extension with the same team.
+
+```sh
+DEVICE_UDID='REPLACE_WITH_IPHONE_UDID'
+TEAM_ID='REPLACE_WITH_TEAM_ID'
+
 zig build xcframework
-cd ios && xcodegen generate --spec project.yaml && cd ..
+(cd ios && xcodegen generate --spec project.yaml)
 xcodebuild \
   -project ios/Lex.xcodeproj \
   -scheme Lex \
   -configuration Release \
   -sdk iphoneos \
-  -destination 'generic/platform=iOS' \
+  -destination "platform=iOS,id=$DEVICE_UDID" \
   -derivedDataPath ios/build \
   -allowProvisioningUpdates \
   -allowProvisioningDeviceRegistration \
-  DEVELOPMENT_TEAM=YOUR_TEAM_ID \
+  DEVELOPMENT_TEAM="$TEAM_ID" \
   build
 ```
 
-Use the `OU` field from the Apple Development certificate subject as the Team ID
-for `DEVELOPMENT_TEAM`. Do not copy the id shown in the `security find-identity`
-display name; that value can differ from the certificate subject `OU` that
-Xcode expects for automatic provisioning.
+If Xcode cannot register a bundle ID, set both `PRODUCT_BUNDLE_IDENTIFIER` values in
+[ios/project.yaml](ios/project.yaml) to IDs available to your team. Use the app ID followed by
+`.keyboard` for the extension. Generate the project again, rebuild and use the new **app** ID
+in the launch command.
 
-One way to inspect the certificate subject is:
-
-```sh
-security find-certificate \
-  -c "Apple Development: your-apple-id@example.com" \
-  -p \
-  ~/Library/Keychains/login.keychain-db |
-openssl x509 -noout -subject -nameopt sep_multiline
-```
-
-Use the printed `OU = ...` value as `YOUR_TEAM_ID`. The device must be
-registered with that team; a free personal team works for local installs. For a
-new device, build once with a concrete device destination, for example
-`-destination 'platform=iOS,id=DEVICE_UDID'`, so
-`-allowProvisioningDeviceRegistration` can register it.
-
-### Install on a device
-
-After a successful device build, install the built app with `devicectl`:
+After the build succeeds, install and launch the app:
 
 ```sh
-xcrun devicectl device install app \
-  --device DEVICE_UDID \
+xcrun devicectl device install app --device "$DEVICE_UDID" \
   ios/build/Build/Products/Release-iphoneos/Lex.app
+xcrun devicectl device process launch --device "$DEVICE_UDID" com.cavoirom.lex.ios
 ```
 
-If the app path differs, find it with:
+If iOS asks you to trust the developer, open **Settings → General → VPN & Device Management**
+and select the development account. When the provisioning profile expires, rebuild and reinstall.
 
-```sh
-find ios/build -name Lex.app -type d
-```
+## Enable Lex
 
-Launch the container app with the bundle id from `project.yaml`:
+1. On the simulator or phone, open **Settings → General → Keyboard → Keyboards → Add New Keyboard**.
+2. Select **Lex**. Leave **Allow Full Access** off.
+3. Open a new note in Notes. Hold the system globe key and select **Lex**.
+4. Type `Tieengs Vieetj`. The note should show `Tiếng Việt`.
 
-```sh
-xcrun devicectl device process launch \
-  --device DEVICE_UDID \
-  com.cavoirom.lex.ios
-```
+Use an ordinary text field for these checks. [iOS switches to the system keyboard in secure
+fields][keyboard]. That switch alone does not indicate a Lex restart.
 
-If you changed `PRODUCT_BUNDLE_IDENTIFIER` in `project.yaml`, use that app
-bundle id instead of `com.cavoirom.lex.ios`. Then enable the keyboard on the
-iPhone in **Settings → General → Keyboard → Keyboards → Add New Keyboard… →
-Lex**.
+## Check presentation and touch handling
 
-## Notes
+Run these checks on the phone without a debugger attached. Compare the first appearance with
+later appearances in the same field before changing apps.
 
-- **No "Allow Full Access".** `RequestsOpenAccess` is `false`. Basic
-  insert/delete needs no special access, so no App Group is used.
-- **`liblex` cross-compiles on Linux.** It is pure Zig with a C ABI and no libc
-  or Apple-SDK dependency. The slices are tagged `PLATFORM_IOS` (device) and
-  `PLATFORM_IOSSIMULATOR` (simulator), both `minos` iOS 26.0.
-- **Archive repacking.** Apple's linker rejects non-8-byte-aligned archive
-  members produced by Zig, so each slice is repacked with the system `ar` during
-  the `xcframework` step (on macOS, to use Apple's `ar`).
-- **Stripped slices.** The iOS slices are built `ReleaseSafe` but with
-  `strip = true`. This keeps the runtime safety checks while dead-code-removing
-  Zig's panic stack-trace symbolizer, which references the dyld SPI
-  `_dyld_get_image_header_containing_address` that the iOS SDK refuses to link
-  against (an unstripped slice fails to link into the extension). On a panic the
-  engine still aborts; it just cannot print a symbolicated trace.
-- **Scope (v1).** Portrait only; no predictive bar, long-press alternates, swipe
-  typing, or autocorrect. US-QWERTY layout with `123`/`#+=` planes, shift /
-  caps-lock, backspace auto-repeat, and globe (next keyboard). Always Telex.
-```
+| Action | Expected result |
+| --- | --- |
+| Open and dismiss the keyboard repeatedly. Switch to another keyboard and back. | The keys appear together without a blank frame, a color flash or a jump in position. |
+| Switch between light and dark modes. Open Notes, a URL field and an email field. | The keys follow the field appearance. The bottom row adds `.` for URLs and `@` for email. |
+| Tap just to either side of the midpoint between Q and W. | The left tap selects Q and the right tap selects W. |
+| Touch Q, slide to the center of W and lift. Then slide from M onto Delete. | The first gesture types only `w`. The second does not delete text. |
+| Touch A, then B. Lift B before A. | The text reads `ab` in the order the fingers landed. |
+| Hold Delete, then release it or dismiss the keyboard. | Deletion repeats only while the key remains active. |
+
+If the keyboard disappears or flashes, record the iOS version, app, field type and steps that
+triggered it. A screen recording can show a layout change. It cannot establish that the extension
+process restarted.
+
+## How the keyboard works
+
+[Lex.swift](ios/Lex.swift) creates the setup window through `SceneDelegate`. Only the keyboard
+extension links `liblex`. All Swift implementation for the extension lives in
+[Keyboard.swift](ios/Keyboard.swift).
+
+- `KeyboardViewController` reads the field settings in `viewIsAppearing`. It cancels active touches
+  and repeated deletion on dismissal or a document change.
+- `KeyboardView` reuses buttons across letters, numbers and symbols. It commits characters on
+  release and preserves the order of overlapping touches. Shift, Delete and layout switches can
+  act while held.
+- `KeyboardLayout` uses the same rectangles to draw keys and select the nearest key. A small
+  movement after landing keeps the original key selected. A deliberate slide can select another
+  character or Space, but cannot activate Delete or Return. This code uses Core Graphics outside
+  the iOS compilation block so the macOS tests exercise the same calculations.
+- `LexEngine` calls the Zig engine through [lex.h](src/lex.h). The controller applies the engine's
+  deletions and replacement text through `UITextDocumentProxy`. It checks the text before the
+  cursor against the current word so an external edit can end composition. Ordinary callbacks
+  from Lex's own edits do not reset the word.
+
+The playground builds a local [engine snapshot](src/lex.zig). Make engine changes in the
+[upstream source](../../src/lex.zig). [build.zig](build.zig) builds stripped `ReleaseSafe` archives
+for both iOS targets and repacks them with Apple's `ar` before creating `zig-out/liblex.xcframework`.
+Keep the deployment target in `build.zig` and `ios/project.yaml` in sync. XcodeGen regenerates
+`ios/Lex.xcodeproj` and `ios/Generated/` from the YAML file, so edit the specification directly.
+
+[xcode]: https://developer.apple.com/xcode/system-requirements/
+[account]: https://developer.apple.com/help/account/basics/about-your-developer-account
+[devices]: https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices
+[keyboard]: https://developer.apple.com/documentation/uikit/configuring-a-custom-keyboard-interface

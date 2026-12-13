@@ -1,4 +1,10 @@
+import CoreGraphics
+
+// The macOS layout tests use the same geometry without UIKit or liblex.
+#if os(iOS)
+import CoreText
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // Lex iOS keyboard extension.
 //
@@ -7,12 +13,6 @@ import UIKit
 // keyboard. There is no CGEventTap here: the extension *is* the keyboard, so it
 // reconciles against the host text field through UITextDocumentProxy
 // (insertText / deleteBackward) instead of synthesising key events.
-//
-// File layout:
-//   - LexEngine            : thin Swift wrapper over the liblex C ABI.
-//   - KeyboardViewController: UIInputViewController principal class; owns the
-//                             engine and the tap-to-text reconciliation logic.
-//   - KeyboardView          : from-scratch UIKit US-QWERTY UI (3 planes).
 
 // MARK: - Engine wrapper
 
@@ -101,33 +101,7 @@ private final class LexEngine {
 
 // MARK: - Keyboard view controller (principal class)
 
-private final class KeyboardInputView: UIInputView {
-    weak var keyboard_view: KeyboardView?
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        return self.bounds.contains(point)
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard self.point(inside: point, with: event) else {
-            return nil
-        }
-
-        if let keyboard_view = self.keyboard_view {
-            let point_in_keyboard = keyboard_view.convert(point, from: self)
-            if keyboard_view.point(inside: point_in_keyboard, with: event) {
-                return keyboard_view
-            }
-        }
-
-        return super.hitTest(point, with: event)
-    }
-}
-
 final class KeyboardViewController: UIInputViewController {
-    // Fixed portrait-iPhone keyboard height (v1 scope: portrait only).
-    private static let keyboard_height: CGFloat = 216
-
     private let engine = LexEngine()
 
     // The text we believe sits immediately before the cursor (the engine's
@@ -137,27 +111,7 @@ final class KeyboardViewController: UIInputViewController {
     private var owned_suffix: String = ""
 
     private let keyboard_view = KeyboardView()
-
-    // Cached traits, to avoid rebuilding the keyboard on every keystroke.
-    private var applied_dark: Bool?
-    private var applied_return_content: ReturnKeyContent?
-    private var applied_shows_globe: Bool?
     private var applied_document_identifier: UUID?
-
-    // Provide the controller's root input view. We use a UIInputView subclass
-    // only to route touches through our no-gap hit grid; the keyboard width is
-    // owned by the system and the height is set by the Auto Layout constraint in
-    // viewDidLoad.
-    override func loadView() {
-        let input_view = KeyboardInputView(
-            frame: CGRect(x: 0, y: 0, width: 0, height: Self.keyboard_height),
-            inputViewStyle: .keyboard
-        )
-        input_view.isMultipleTouchEnabled = true
-        input_view.allowsSelfSizing = false
-
-        self.view = input_view
-    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -167,61 +121,50 @@ final class KeyboardViewController: UIInputViewController {
         // reset to avoid reallocating the backing storage during typing.
         self.owned_suffix.reserveCapacity(Int(lex_replacement_buffer_length))
 
-        self.keyboard_view.translatesAutoresizingMaskIntoConstraints = false
-        self.keyboard_view.delegate = self
-        if let input_view = self.view as? KeyboardInputView {
-            input_view.keyboard_view = self.keyboard_view
+        // Keep UIKit's keyboard height to avoid a resize during presentation.
+        self.keyboard_view.emit = { [weak self] action in
+            self?.handle_action(action)
         }
+        self.keyboard_view.frame = self.view.bounds
+        self.keyboard_view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         self.view.addSubview(self.keyboard_view)
-
-        // Set the keyboard height with an Auto Layout constraint on the root
-        // view, the documented way to size a custom keyboard. Priority < required
-        // (1000) avoids conflicting with the host's own required encapsulated-
-        // layout-height during transitions.
-        let height_constraint = self.view.heightAnchor.constraint(
-            equalToConstant: Self.keyboard_height
-        )
-        height_constraint.priority = UILayoutPriority(999)
-
-        NSLayoutConstraint.activate([
-            self.keyboard_view.leadingAnchor.constraint(equalTo: self.view.leadingAnchor),
-            self.keyboard_view.trailingAnchor.constraint(equalTo: self.view.trailingAnchor),
-            self.keyboard_view.topAnchor.constraint(equalTo: self.view.topAnchor),
-            self.keyboard_view.bottomAnchor.constraint(equalTo: self.view.bottomAnchor),
-            height_constraint,
-        ])
-
-        self.refresh_traits(force: true)
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        self.keyboard_view.cancel_tracking()
-        // Fresh document / re-presentation: start a clean composition.
-        self.reset_composition()
-        self.applied_document_identifier = self.textDocumentProxy.documentIdentifier
-        // Re-presentation (app foreground, keyboard switch) must not tear down
-        // the UI when nothing changed. The trait cache still applies any real
-        // change (appearance, return title, globe) as a cheap in-place update.
-        self.refresh_traits(force: false)
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        self.refresh_document(appearing: true)
+        self.keyboard_view.isUserInteractionEnabled = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
+        self.applied_document_identifier = nil
         self.keyboard_view.cancel_tracking()
+        self.keyboard_view.isUserInteractionEnabled = false
+        super.viewWillDisappear(animated)
     }
 
-    // The host text/selection changed. We do NOT reset here: this fires for our
-    // own edits too, and resetting would break multi-key Telex composition.
-    // Reset only when the active document identity changes; destructive edit
-    // guards still validate the owned suffix before deleting host text.
     override func textDidChange(_ textInput: UITextInput?) {
-        let document_identifier = self.textDocumentProxy.documentIdentifier
+        // Ignore callbacks before attachment and during dismissal.
+        guard self.applied_document_identifier != nil else { return }
+        self.refresh_document(appearing: false)
+    }
+
+    private func refresh_document(appearing: Bool) {
+        let proxy = self.textDocumentProxy
+        let document_identifier = proxy.documentIdentifier
         if document_identifier != self.applied_document_identifier {
+            self.keyboard_view.cancel_tracking()
             self.applied_document_identifier = document_identifier
             self.reset_composition()
+        } else if !appearing {
+            self.keyboard_view.update_return_key(proxy.returnKeyType ?? .default)
+            return
         }
-        self.refresh_traits(force: false)
+        self.keyboard_view.configure(
+            type: proxy.keyboardType ?? .default,
+            return_key: proxy.returnKeyType ?? .default,
+            shows_globe: self.needsInputModeSwitchKey
+        )
     }
 
     // MARK: Reconciliation
@@ -240,19 +183,17 @@ final class KeyboardViewController: UIInputViewController {
     // own edits, so we check here, at the start of a fresh key, where any prior
     // edit of ours has fully settled: if the text before the caret no longer ends
     // with the word we believe we composed, the world changed and we start over.
-    private func reconcile_external_change() {
+    private func reconcile_external_change(_ proxy: UITextDocumentProxy) {
         guard !self.owned_suffix.isEmpty else {
             return
         }
-        let before = self.textDocumentProxy.documentContextBeforeInput ?? ""
+        let before = proxy.documentContextBeforeInput ?? ""
         if !before.hasSuffix(self.owned_suffix) {
             self.reset_composition()
         }
     }
 
     private func handle_character(_ text: String) {
-        self.reconcile_external_change()
-
         let proxy = self.textDocumentProxy
 
         // Only ASCII letters flow through the engine. Everything else (digits,
@@ -271,6 +212,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
+        self.reconcile_external_change(proxy)
         if self.engine.buffer_full() {
             self.reset_composition()
         }
@@ -292,16 +234,12 @@ final class KeyboardViewController: UIInputViewController {
         self.engine.add(scalar)
         let backspaces = self.engine.synthetic_backspaces()
 
-        // Host context reads cross the keyboard/host boundary, so keep them out
-        // of the append-only hot path. Validate only before destructive edits,
-        // where a stale suffix would otherwise delete text we do not own.
-        if backspaces > 0, !self.owned_suffix.isEmpty {
-            let before = proxy.documentContextBeforeInput ?? ""
-            if !before.hasSuffix(self.owned_suffix) {
-                self.reset_composition()
-                proxy.insertText(text)
-                return
-            }
+        // The suffix was checked before the synchronous engine call. A selection
+        // would consume the first delete instead of the last composed character.
+        if backspaces > 0, let selection = proxy.selectedText, !selection.isEmpty {
+            self.reset_composition()
+            proxy.insertText(text)
+            return
         }
 
         var composed = ""
@@ -339,9 +277,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle_backspace() {
-        self.reconcile_external_change()
+        let proxy = self.textDocumentProxy
+        self.reconcile_external_change(proxy)
         self.engine.backspace()
-        self.textDocumentProxy.deleteBackward()
+        proxy.deleteBackward()
         if !self.owned_suffix.isEmpty {
             self.owned_suffix.removeLast()
         }
@@ -357,77 +296,7 @@ final class KeyboardViewController: UIInputViewController {
         self.textDocumentProxy.insertText("\n")
     }
 
-    // MARK: Traits
-
-    private func refresh_traits(force: Bool) {
-        let dark = self.is_dark_appearance()
-        let return_content = self.return_key_content()
-        let shows_globe = self.needsInputModeSwitchKey
-
-        if !force,
-            dark == self.applied_dark,
-            return_content == self.applied_return_content,
-            shows_globe == self.applied_shows_globe
-        {
-            return
-        }
-
-        self.applied_dark = dark
-        self.applied_return_content = return_content
-        self.applied_shows_globe = shows_globe
-
-        self.keyboard_view.apply_traits(
-            dark: dark,
-            shows_globe: shows_globe,
-            return_content: return_content
-        )
-    }
-
-    private func is_dark_appearance() -> Bool {
-        switch self.textDocumentProxy.keyboardAppearance {
-        case .dark:
-            return true
-        case .light:
-            return false
-        default:
-            return self.traitCollection.userInterfaceStyle == .dark
-        }
-    }
-
-    // Resolve the host's returnKeyType into what the return key should display.
-    // Search/Go/Enter render as SF Symbols to match the iOS system keyboard; the
-    // remaining types keep their text labels (the system keyboard shows text for
-    // those too). The label strings double as VoiceOver labels for the icons.
-    private func return_key_content() -> ReturnKeyContent {
-        switch self.textDocumentProxy.returnKeyType {
-        case .go:
-            return .symbol(name: "arrow.forward", label: "go")
-        case .google, .yahoo, .search:
-            return .symbol(name: "magnifyingglass", label: "search")
-        case .send:
-            return .text("Send")
-        case .next:
-            return .text("Next")
-        case .done:
-            return .text("Done")
-        case .continue:
-            return .text("Continue")
-        case .join:
-            return .text("Join")
-        case .route:
-            return .text("Route")
-        case .emergencyCall:
-            return .text("Emergency Call")
-        case .default:
-            return .symbol(name: "return", label: "return")
-        @unknown default:
-            return .symbol(name: "return", label: "return")
-        }
-    }
-}
-
-extension KeyboardViewController: KeyboardViewDelegate {
-    fileprivate func keyboard_view(_ view: KeyboardView, didEmit action: KeyAction) {
+    private func handle_action(_ action: KeyAction) {
         switch action {
         case .character(let text):
             self.handle_character(text)
@@ -437,7 +306,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
             self.handle_space()
         case .enter:
             self.handle_return()
-        case .nextKeyboard:
+        case .next_keyboard:
             self.advanceToNextInputMode()
         case .shift, .plane:
             // UI-only state, handled inside KeyboardView.
@@ -446,185 +315,237 @@ extension KeyboardViewController: KeyboardViewDelegate {
     }
 }
 
-// MARK: - Keyboard UI model
-
-private enum KeyAction {
-    case character(String)
-    case backspace
-    case shift
-    case space
-    case enter
-    case nextKeyboard
-    case plane(KeyPlane)
-}
-
-private enum KeyPlane {
-    case letters, numbers, symbols
-}
-
-// Granularity of a pending keyboard-view update. A structural change alters the
-// button set or their widths (plane switch, globe show/hide, first build) and
-// requires rebuilding the view tree and re-laying out. An in-place change only
-// alters the content or colors of the existing buttons (shift case, return
-// content, dark/light) and reuses the buttons, frames and hit frames. `structural`
-// supersedes `in_place` when both are requested before the next apply.
-private enum PendingUpdate {
-    case none, in_place, structural
-}
-
-private enum KeyWidth {
-    case unit
-    case fill
-    case ratio(CGFloat)
-}
-
-private enum KeyStyle {
-    case letter
-    case function
-}
-
-// What a key displays and emits as a function of dynamic state. The stable
-// structure (which key sits where, its width and style) lives in KeySpec; only
-// the displayed content (shift case, return label/icon) varies with live
-// KeyboardView state, resolved via resolve_content(for:).
-private enum KeyKind {
-    // An ASCII letter key. Carries the precomputed lower/upper title strings so
-    // no case conversion or allocation happens while typing.
-    case letter(lower: String, upper: String)
-    // A key whose text never changes (number/symbol keys, the "." key, the
-    // plane-switch keys 123/ABC/#+=).
-    case text(String)
-    // A key that always renders the same SF Symbol (backspace, globe). The label
-    // is the VoiceOver description.
-    case symbol(name: String, label: String)
-    // The spacebar: visually blank, VoiceOver label "space".
-    case space
-    // The shift key: SF Symbol derived from the live shift state.
-    case shift
-    // The return key: content derived from the host-provided return descriptor.
-    case enter
-}
-
-// The resolved visual content of a key for the current state: text, an SF
-// Symbol image, or visually blank. Behavior is owned by KeyAction; this only
-// describes what to draw. Symbol and blank carry an explicit VoiceOver label
-// because they have no title text to read.
-private enum KeyContent {
-    case text(String)
-    case symbol(name: String, label: String)
-    case blank(label: String)
-}
-
-// What the return key should display, resolved by the controller from the
-// host's returnKeyType. Equatable so the trait cache can detect changes without
-// comparing UIImage instances.
-private enum ReturnKeyContent: Equatable {
-    case symbol(name: String, label: String)
-    case text(String)
-}
-
-// Immutable description of a key's position-independent identity. Built once
-// into the static plane templates; reused for the lifetime of the keyboard.
-private struct KeySpec {
-    let action: KeyAction
-    let kind: KeyKind
-    let width: KeyWidth
-    let style: KeyStyle
-}
+// MARK: - Keyboard view and touch handling
 
 private enum ShiftState {
     case off, on, locked
 }
 
-private final class KeyButton: UIButton {
-    var spec: KeySpec!
-    var hit_frame: CGRect?
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard let hit_frame = self.hit_frame, let superview = self.superview else {
-            return super.point(inside: point, with: event)
-        }
-        let point_in_keyboard = self.convert(point, to: superview)
-        return hit_frame.contains(point_in_keyboard)
+// A plain control, not a UIButton: with Show Borders on, iOS underlines every UIButton title,
+// but the native keyboard draws no underline.
+private final class KeyButton: UIControl {
+    private static let key_color = UIColor { traits in
+        UIColor(white: 1, alpha: traits.userInterfaceStyle == .dark ? 0.16 : 0.98)
     }
-}
+    private static let pressed_color = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.68, alpha: 0.95) : UIColor(white: 0.74, alpha: 0.90)
+    }
+    // Sizes and raises below come from iOS 27 screenshots. A raise moves the title or symbol
+    // up from the centre of the key. Lowercase letters, "." and "," use 25 pt. Capitals and
+    // other characters use 22 pt.
+    // iOS draws character labels with case-sensitive forms: they raise "-", "(", ")" and "@"
+    // to the centre of the digits, and make "#" upright. The iOS ":" is the plain form,
+    // because the case form sits 3 pt higher.
+    private static let letter_font = KeyButton.cased_font(25)
+    private static let character_font = KeyButton.cased_font(22)
+    private static let colon_font = UIFont.systemFont(ofSize: 22)
+    private static let function_font = UIFont.systemFont(ofSize: 18)
+    // At 13.5 pt, "#+=" matches the iOS label width and stroke weight.
+    private static let symbols_plane_font = KeyButton.cased_font(13.5)
+    private static let symbol_config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+    // Shift, Delete and Return are 5% smaller than the globe.
+    private static let key_symbol_config = UIImage.SymbolConfiguration(
+        pointSize: 19, weight: .regular)
 
-private protocol KeyboardViewDelegate: AnyObject {
-    func keyboard_view(_ view: KeyboardView, didEmit action: KeyAction)
-}
+    private static func cased_font(_ size: CGFloat) -> UIFont {
+        let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.addingAttributes([
+            .featureSettings: [[
+                UIFontDescriptor.FeatureKey.type: kCaseSensitiveLayoutType,
+                UIFontDescriptor.FeatureKey.selector: kCaseSensitiveLayoutOnSelector,
+            ]]
+        ])
+        return UIFont(descriptor: descriptor, size: size)
+    }
 
-private struct ActiveTouch {
-    let button: KeyButton
-    var inside: Bool
-}
+    private var raise: CGFloat = 0 {
+        didSet {
+            if self.raise != oldValue { self.setNeedsLayout() }
+        }
+    }
 
-// MARK: - Keyboard UI
+    override var isHighlighted: Bool {
+        didSet {
+            self.backgroundColor = self.isHighlighted ? Self.pressed_color : Self.key_color
+        }
+    }
 
-private final class KeyboardView: UIView {
-    private static let trigger_cell_overlap: CGFloat = 2
-    private static let backspace_initial_repeat_delay: TimeInterval = 0.32
-    private static let backspace_repeat_interval: TimeInterval = 0.055
+    // A reused key can switch between text, a symbol and a blank Space.
+    private var label: UILabel?
+    private var image_view: UIImageView?
 
-    // Visual metrics matching the iOS system keyboard. These are the single
-    // calibration point for label/icon sizing; tune against a same-device,
-    // same-appearance screenshot diff (iPhone 11 Pro portrait, iOS 26). SF
-    // Symbol point size is not a visible-height guarantee, so a symbol may still
-    // need a per-glyph tweak if it reads optically larger/smaller than the rest.
-    private static let letter_font = UIFont.systemFont(ofSize: 25, weight: .regular)
-    private static let function_font = UIFont.systemFont(ofSize: 18, weight: .regular)
-    private static let symbol_config = UIImage.SymbolConfiguration(
-        pointSize: 20,
-        weight: .regular
-    )
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let view: UIView
+        if let label = self.label, !label.isHidden {
+            label.frame.size = CGSize(
+                width: self.bounds.width, height: label.sizeThatFits(self.bounds.size).height)
+            view = label
+        } else if let image_view = self.image_view, !image_view.isHidden {
+            image_view.sizeToFit()
+            view = image_view
+        } else {
+            return
+        }
 
-    weak var delegate: KeyboardViewDelegate?
-
-    // Controller-driven state.
-    var shows_globe: Bool = false
-    var return_content: ReturnKeyContent = .symbol(name: "return", label: "return")
-
-    // UI-only state.
-    private var plane: KeyPlane = .letters
-    private var shift_state: ShiftState = .off
-    private var is_dark: Bool = false
-    private var last_shift_tap: TimeInterval = 0
-    private var backspace_timer: Timer?
-    private var repeating_backspace_touch: ObjectIdentifier?
-
-    // The currently visible, routable buttons (active plane, globe filtered by
-    // shows_globe). Layout and touch routing iterate this and nothing else, so
-    // hidden planes and the unused globe never receive frames or touches.
-    private var rows: [[KeyButton]] = []
-    // Every button for all three planes, built once. Prebuilding front-loads all
-    // allocation: a plane switch only retargets `rows` and toggles isHidden, with
-    // no view-tree teardown or per-switch allocation.
-    private var plane_rows: [KeyPlane: [[KeyButton]]] = [:]
-    private var all_buttons: [KeyButton] = []
-    private var active_touches: [ObjectIdentifier: ActiveTouch] = [:]
-    private var pending_update: PendingUpdate = .none
-    // The button tree is built lazily once the controller has supplied the
-    // resolved traits (appearance, return title, globe), so the first paint is
-    // already correct instead of flashing a default-light layout then
-    // recolouring. Until then there are no buttons to update in place.
-    private var did_build = false
+        let scale = max(self.traitCollection.displayScale, 1)
+        let x = self.bounds.midX - view.bounds.width / 2
+        let y = self.bounds.midY - view.bounds.height / 2 - self.raise
+        view.frame.origin = CGPoint(
+            x: (x * scale).rounded() / scale, y: (y * scale).rounded() / scale)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // Fast iPhone typing often overlaps touches (for example, the next
-        // thumb lands before the previous one fully lifts). UIKit views and
-        // controls default to single-touch tracking, which can drop that second
-        // key before it reaches the delegate. Keep both the keyboard container
-        // and every key multi-touch capable so independent key presses are not
-        // filtered by UIKit before our reconciliation code runs.
+        self.layer.cornerCurve = .continuous
+        self.layer.cornerRadius = 8
+        self.backgroundColor = Self.key_color
+        self.tintColor = .label
+        self.isAccessibilityElement = true
+        self.accessibilityTraits = .keyboardKey
+    }
+
+    // UIButton did this for assistive technologies. Raw touches go through KeyboardView.
+    override func accessibilityActivate() -> Bool {
+        self.sendActions(for: .touchUpInside)
+        return true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func title(
+        _ text: String, font: UIFont = KeyButton.function_font, raise: CGFloat = 0.8
+    ) {
+        let label = self.label ?? UILabel()
+        if self.label == nil {
+            label.textColor = .label
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.5
+            self.addSubview(label)
+            self.label = label
+        }
+        self.raise = raise
+        self.image_view?.isHidden = true
+        label.isHidden = false
+        label.text = text
+        label.font = font
+        self.setNeedsLayout()
+        self.accessibilityLabel = text
+    }
+
+    private func symbol(
+        _ name: String, _ label: String,
+        config: UIImage.SymbolConfiguration = KeyButton.symbol_config, raise: CGFloat = 0
+    ) {
+        let image_view = self.image_view ?? UIImageView()
+        if self.image_view == nil {
+            self.addSubview(image_view)
+            self.image_view = image_view
+        }
+        self.raise = raise
+        self.label?.isHidden = true
+        image_view.isHidden = false
+        image_view.image = UIImage(systemName: name, withConfiguration: config)
+        self.setNeedsLayout()
+        self.accessibilityLabel = label
+    }
+
+    func render(_ key: KeyboardLayout.Key, shift: ShiftState, return_key: UIReturnKeyType) {
+        switch key.action {
+        case .character(let text) where text.first?.isLetter == true:
+            if shift == .off {
+                self.title(text, font: Self.letter_font, raise: 2.2)
+            } else {
+                self.title(text.uppercased(), font: Self.character_font, raise: 0)
+            }
+        case .character(let text) where text == "." || text == ",":
+            // Above Space, these sit below the baseline of "?". In the bottom row, "." is raised.
+            self.title(text, font: Self.letter_font, raise: key.row == 3 ? 3.7 : -0.8)
+        case .character(let text):
+            // iOS shows typographic quotes. The keys still insert straight quotes.
+            let label = text == "\"" ? "\u{201D}" : text == "'" ? "\u{2019}" : text
+            let font = text == ":" ? Self.colon_font : Self.character_font
+            self.title(label, font: font, raise: 1.3)
+        case .shift:
+            let name = shift == .off ? "shift" : shift == .on ? "shift.fill" : "capslock.fill"
+            let label = shift == .locked ? "caps lock" : "shift"
+            self.symbol(name, label, config: Self.key_symbol_config, raise: -0.7)
+        case .plane(let plane):
+            switch plane {
+            case .letters: self.title("ABC", raise: 1.1)
+            case .numbers: self.title("123")
+            case .symbols: self.title("#+=", font: Self.symbols_plane_font, raise: 0.9)
+            }
+        case .backspace:
+            self.symbol("delete.left", "delete", config: Self.key_symbol_config, raise: -0.7)
+        case .next_keyboard: self.symbol("globe", "next keyboard")
+        case .space:
+            self.raise = 0
+            self.label?.isHidden = true
+            self.image_view?.isHidden = true
+            self.accessibilityLabel = "space"
+        case .enter:
+            // Measured on the "go" arrow; the other Return symbols are assumed to match.
+            let config = Self.key_symbol_config
+            switch return_key {
+            case .go: self.symbol("arrow.forward", "go", config: config, raise: 1.7)
+            case .google, .yahoo, .search:
+                self.symbol("magnifyingglass", "search", config: config, raise: 1.7)
+            case .send: self.title("Send")
+            case .next: self.title("Next")
+            case .done: self.title("Done")
+            case .continue: self.title("Continue")
+            case .join: self.title("Join")
+            case .route: self.title("Route")
+            case .emergencyCall: self.title("Emergency Call")
+            default: self.symbol("return", "return", config: config, raise: 1.7)
+            }
+        }
+    }
+}
+
+final class KeyboardView: UIView {
+    var emit: ((KeyAction) -> Void)?
+
+    private var buttons: [KeyButton] = []
+    private var layout: KeyboardLayout?
+    private var display_scale: CGFloat = 0
+    private var plane: KeyPlane = .letters
+    private var field: KeyboardLayout.Field?
+    private var shows_globe = false
+    private var return_key: UIReturnKeyType = .default
+    private var shift: ShiftState = .off
+    private var last_shift_tap: TimeInterval = 0
+    private var repeat_timer: Timer?
+    private var repeat_touch: ObjectIdentifier?
+
+    // Retain landing order even if the second thumb lifts first. Shift and
+    // Delete can fire while held, but must never pass an earlier pending tap.
+    private struct Press {
+        let id: ObjectIdentifier
+        let start: Int
+        var index: Int?
+        var lifted = false
+        var sent = false
+    }
+    private var presses: [Press] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         self.isMultipleTouchEnabled = true
+        self.clipsToBounds = true
+        // Fully transparent gaps can lose touches before the keyboard receives them.
         self.isOpaque = false
-        // Keep a nearly transparent backing color. A fully transparent custom
-        // keyboard surface can leave UIKit routing touches only to visible
-        // subviews in the visual gaps, before our no-gap grid router runs. The
-        // colour is appearance-independent, so it is set once here rather than
-        // on every trait change. The first button build is deferred until the
-        // controller pushes resolved traits via apply_traits.
         self.backgroundColor = UIColor(white: 0, alpha: 0.001)
+        self.buttons.reserveCapacity(33)
+        self.presses.reserveCapacity(4)
+
+        let recognizer = KeyTouchRecognizer(target: nil, action: nil)
+        recognizer.delaysTouchesEnded = false
+        self.addGestureRecognizer(recognizer)
     }
 
     required init?(coder: NSCoder) {
@@ -632,825 +553,417 @@ private final class KeyboardView: UIView {
     }
 
     deinit {
-        self.backspace_timer?.invalidate()
+        self.repeat_timer?.invalidate()
     }
 
-    // Controller entry point for resolved traits. Decides the cheapest update
-    // that reproduces the previous full-rebuild result: the first call (or a
-    // globe show/hide, which changes the bottom-row button set) is structural;
-    // a return-content or appearance change only needs an in-place refresh.
-    func apply_traits(dark: Bool, shows_globe: Bool, return_content: ReturnKeyContent) {
-        let structural_change = shows_globe != self.shows_globe
-        let needs_update =
-            !self.did_build
-            || structural_change
-            || dark != self.is_dark
-            || return_content != self.return_content
-
-        self.is_dark = dark
-        self.shows_globe = shows_globe
-        self.return_content = return_content
-
-        guard needs_update else {
-            return
+    // Inherit the controller's style. After resume, keyboardAppearance can report light
+    // while the system keyboard background stays dark.
+    func configure(type: UIKeyboardType, return_key: UIReturnKeyType, shows_globe: Bool) {
+        let field: KeyboardLayout.Field
+        switch type {
+        case .URL, .webSearch: field = .web
+        case .emailAddress: field = .email
+        default: field = .text
         }
-
-        if !self.did_build || structural_change {
-            self.request_update(.structural)
+        if self.shows_globe != shows_globe || self.field != field {
+            self.shows_globe = shows_globe
+            self.field = field
+            self.return_key = return_key
+            self.update_layout(force: true)
         } else {
-            self.request_update(.in_place)
+            self.update_return_key(return_key)
         }
     }
 
-    // Schedule an update. In-place updates only retitle/recolor existing buttons
-    // (never add, remove or move them), so they are safe mid-touch and applied
-    // immediately for instant feedback — holding shift capitalizes the letters
-    // right away instead of waiting for release. Structural updates change the
-    // visible button set and their frames, so they are deferred while any finger
-    // is tracking (to avoid pulling a button out from under a touch) and flushed
-    // once tracking goes idle. A pending structural is preserved across in-place
-    // updates and still flushes later.
-    private func request_update(_ kind: PendingUpdate) {
-        switch kind {
-        case .none:
-            break
-        case .in_place:
-            self.refresh_in_place()
-        case .structural:
-            if self.active_touches.isEmpty {
-                self.rebuild_structure()
-            } else {
-                self.pending_update = .structural
-            }
-        }
-    }
-
-    private func apply_update(_ kind: PendingUpdate) {
-        switch kind {
-        case .structural:
-            self.rebuild_structure()
-        case .in_place:
-            self.refresh_in_place()
-        case .none:
-            break
-        }
-    }
-
-    // Structural update: switches which prebuilt plane is visible (plane switch,
-    // globe show/hide, first build) and re-lays it out. The first call builds all
-    // three planes once; later calls only retarget `rows` and toggle visibility,
-    // so no button is ever created or destroyed after launch. Resets backspace
-    // auto-repeat as the old reload did; this only runs while idle, so no held
-    // backspace is in flight.
-    private func rebuild_structure() {
-        self.backspace_timer?.invalidate()
-        self.backspace_timer = nil
-        self.repeating_backspace_touch = nil
-        self.pending_update = .none
-
-        if !self.did_build {
-            self.build_all_planes()
-            self.did_build = true
-        }
-
-        self.activate_current_plane()
-    }
-
-    // Build every plane's buttons once and add them all as hidden subviews. This
-    // is the single allocation point for the button tree.
-    private func build_all_planes() {
-        for plane in [KeyPlane.letters, .numbers, .symbols] {
-            let rows = Self.template(for: plane).map { row in
-                row.map { spec in self.make_button(spec) }
-            }
-            self.plane_rows[plane] = rows
-            for row in rows {
-                for button in row {
-                    button.isHidden = true
-                    self.addSubview(button)
-                    self.all_buttons.append(button)
-                }
-            }
-        }
-    }
-
-    // Point `rows` at the active plane (dropping the globe key when the host
-    // supplies its own input-mode switcher), show only those buttons, refresh
-    // their titles/colors from current state, and request a relayout. Runs only
-    // while idle, so clearing highlights here cannot strand a pressed key.
-    private func activate_current_plane() {
-        for button in self.all_buttons {
-            button.isHighlighted = false
-            button.isHidden = true
-        }
-
-        guard var rows = self.plane_rows[self.plane] else {
-            return
-        }
-        if !self.shows_globe, let globe = self.globe_button(in: self.plane) {
-            rows[rows.count - 1] = rows[rows.count - 1].filter { $0 !== globe }
-        }
-        self.rows = rows
-
-        for row in self.rows {
-            for button in row {
-                button.isHidden = false
-            }
-        }
-
+    func update_return_key(_ return_key: UIReturnKeyType) {
+        guard self.return_key != return_key else { return }
+        self.return_key = return_key
+        guard let keys = self.layout?.keys, let key = keys.last else { return }
         UIView.performWithoutAnimation {
-            self.style_active_buttons()
-        }
-        self.setNeedsLayout()
-    }
-
-    // In-place update: reuses the visible buttons, refreshing only their titles
-    // and colors. The structure (button set and widths) is unchanged for the
-    // cases that route here (shift case, return title, dark/light), so frames and
-    // hit frames stay valid and no relayout of the grid is needed. Runs only
-    // while idle, so no button is highlighted and the backspace timer is
-    // untouched. If the tree was never built, fall back to a structural build.
-    private func refresh_in_place() {
-        // Do not touch pending_update here: only structural updates are ever
-        // deferred, and an in-place refresh must not discard one waiting to flush.
-        guard self.did_build else {
-            self.rebuild_structure()
-            return
-        }
-
-        // Title/color changes on a UIButton can crossfade inside a transition
-        // context (keyboard presentation is one); the old full rebuild showed
-        // fresh buttons with no animation, so keep these updates immediate.
-        UIView.performWithoutAnimation {
-            self.style_active_buttons()
-            self.layoutIfNeeded()
+            self.buttons[keys.count - 1].render(key, shift: self.shift, return_key: return_key)
         }
     }
-
-    // Refresh the title and colors of every currently visible button from live
-    // state. Only the active plane is touched; hidden planes are restyled when
-    // they next become active, so they are never visibly stale.
-    private func style_active_buttons() {
-        for row in self.rows {
-            for button in row {
-                self.render_content(button)
-                self.apply_colors(to: button)
-            }
-        }
-    }
-
-    private func globe_button(in plane: KeyPlane) -> KeyButton? {
-        return self.plane_rows[plane]?.last?.first { button in
-            if case .nextKeyboard = button.spec.action {
-                return true
-            }
-            return false
-        }
-    }
-
-    // The displayed content for a key, derived from current shift/return state.
-    // Letters/text resolve to a string; shift, backspace and globe to SF
-    // Symbols; the spacebar to blank; the return key follows the host descriptor.
-    private func resolve_content(for spec: KeySpec) -> KeyContent {
-        switch spec.kind {
-        case .letter(let lower, let upper):
-            return .text(self.shift_state == .off ? lower : upper)
-        case .text(let display):
-            return .text(display)
-        case .symbol(let name, let label):
-            return .symbol(name: name, label: label)
-        case .space:
-            return .blank(label: "space")
-        case .shift:
-            switch self.shift_state {
-            case .off:
-                return .symbol(name: "shift", label: "shift")
-            case .on:
-                return .symbol(name: "shift.fill", label: "shift")
-            case .locked:
-                return .symbol(name: "capslock.fill", label: "caps lock")
-            }
-        case .enter:
-            switch self.return_content {
-            case .symbol(let name, let label):
-                return .symbol(name: name, label: label)
-            case .text(let text):
-                return .text(text)
-            }
-        }
-    }
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        return self.bounds.insetBy(
-            dx: -Self.trigger_cell_overlap,
-            dy: -Self.trigger_cell_overlap
-        ).contains(point)
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard self.point(inside: point, with: event) else {
-            return nil
-        }
-        return self
-    }
-
-    override func draw(_ rect: CGRect) {
-        // Keep a backing store over the full keyboard bounds. The router maps
-        // all gap touches to the intended key partitions.
-        UIColor(white: 0, alpha: 0.001).setFill()
-        UIRectFill(rect)
-    }
-
-    // MARK: Layout
 
     override func layoutSubviews() {
         super.layoutSubviews()
-
-        let edge: CGFloat = 6.5
-        let gap: CGFloat = 6
-        let top_inset: CGFloat = 8
-        let bottom_inset = max(self.safeAreaInsets.bottom, 4)
-        let row_gap: CGFloat = 11
-        let width = self.bounds.width
-
-        guard width > 0, self.rows.count == 4 else {
-            return
-        }
-
-        let available_height = self.bounds.height - top_inset - bottom_inset
-        let row_height = (available_height - row_gap * 3) / 4
-        // Key unit derived from the 10-key top row so every letter key matches
-        // the system keyboard's width and narrower rows centre naturally.
-        let key_unit = (width - 2 * edge - 9 * gap) / 10
-
-        for (index, row) in self.rows.enumerated() {
-            let y = top_inset + CGFloat(index) * (row_height + row_gap)
-            self.layout_row(
-                row,
-                y: y,
-                row_height: row_height,
-                key_unit: key_unit,
-                gap: gap,
-                edge: edge,
-                total_width: width
-            )
-        }
-
-        self.layout_hit_frames()
+        self.update_layout(force: false)
     }
 
-    private func resolved_width(_ width: KeyWidth, key_unit: CGFloat) -> CGFloat? {
-        switch width {
-        case .unit:
-            return key_unit
-        case .ratio(let ratio):
-            return key_unit * ratio
-        case .fill:
-            return nil
-        }
-    }
-
-    private func layout_row(
-        _ row: [KeyButton],
-        y: CGFloat,
-        row_height: CGFloat,
-        key_unit: CGFloat,
-        gap: CGFloat,
-        edge: CGFloat,
-        total_width: CGFloat
-    ) {
-        var fixed_sum: CGFloat = 0
-        var fill_count = 0
-        for button in row {
-            if let resolved = self.resolved_width(button.spec.width, key_unit: key_unit) {
-                fixed_sum += resolved
-            } else {
-                fill_count += 1
-            }
-        }
-
-        let total_gap = gap * CGFloat(max(row.count - 1, 0))
-        let row_available = total_width - 2 * edge
-
-        var fill_width: CGFloat = 0
-        if fill_count > 0 {
-            fill_width = max((row_available - fixed_sum - total_gap) / CGFloat(fill_count), key_unit)
-        }
-
-        // Rows with a fill key start at the edge and span the width; rows
-        // without (the letter rows) are centred so row 2 indents like iOS.
-        var x: CGFloat = (fill_count > 0) ? edge : (total_width - (fixed_sum + total_gap)) / 2
-
-        for button in row {
-            let button_width = self.resolved_width(button.spec.width, key_unit: key_unit) ?? fill_width
-            button.frame = CGRect(x: x, y: y, width: button_width, height: row_height)
-            x += button_width + gap
-        }
-    }
-
-    private func layout_hit_frames() {
-        for (row_index, row) in self.rows.enumerated() {
-            guard !row.isEmpty else {
-                continue
-            }
-
-            let row_top: CGFloat
-            if row_index == 0 {
-                row_top = self.bounds.minY
-            } else {
-                let previous_row = self.rows[row_index - 1]
-                row_top = (previous_row[0].frame.maxY + row[0].frame.minY) / 2
-            }
-
-            let row_bottom: CGFloat
-            if row_index == self.rows.count - 1 {
-                row_bottom = self.bounds.maxY
-            } else {
-                let next_row = self.rows[row_index + 1]
-                row_bottom = (row[0].frame.maxY + next_row[0].frame.minY) / 2
-            }
-
-            for (button_index, button) in row.enumerated() {
-                let hit_left: CGFloat
-                if button_index == 0 {
-                    hit_left = self.bounds.minX
-                } else {
-                    let previous_button = row[button_index - 1]
-                    hit_left = (previous_button.frame.maxX + button.frame.minX) / 2
+    private func update_layout(force: Bool) {
+        guard let field = self.field else { return }
+        let bounds = self.bounds.inset(by: self.safeAreaInsets)
+        let scale = self.traitCollection.displayScale
+        guard force || self.layout?.bounds != bounds || self.display_scale != scale else { return }
+        self.cancel_tracking()
+        let needs_content = force || self.layout == nil
+        self.display_scale = scale
+        self.layout = KeyboardLayout(
+            bounds: bounds, plane: self.plane, field: field,
+            shows_globe: self.shows_globe, scale: scale
+        )
+        // A host can briefly supply an unusable frame. Keep the last paint
+        // clipped to the view, but do not route touches through stale geometry.
+        guard let layout = self.layout else { return }
+        UIView.performWithoutAnimation {
+            for (index, key) in layout.keys.enumerated() {
+                if index == self.buttons.count {
+                    let button = KeyButton(frame: key.frame)
+                    button.tag = index
+                    button.addTarget(self, action: #selector(self.activate(_:)), for: .touchUpInside)
+                    self.addSubview(button)
+                    self.buttons.append(button)
                 }
-
-                let hit_right: CGFloat
-                if button_index == row.count - 1 {
-                    hit_right = self.bounds.maxX
-                } else {
-                    let next_button = row[button_index + 1]
-                    hit_right = (button.frame.maxX + next_button.frame.minX) / 2
+                let button = self.buttons[index]
+                button.frame = key.frame
+                button.isHidden = false
+                if needs_content {
+                    button.render(key, shift: self.shift, return_key: self.return_key)
                 }
-
-                button.hit_frame = CGRect(
-                    x: hit_left,
-                    y: row_top,
-                    width: hit_right - hit_left,
-                    height: row_bottom - row_top
-                )
+            }
+            for button in self.buttons.dropFirst(layout.keys.count) {
+                button.isHidden = true
             }
         }
     }
 
-    // MARK: Touch routing
+    // Route raw touches through the grid, including the transparent gaps.
+    // Assistive technologies can still activate the individual buttons.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        self.isUserInteractionEnabled && !self.isHidden && self.bounds.contains(point) ? self : nil
+    }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // Order overlapping presses by timestamp so fast two-thumb input reaches
-        // the delegate in the order it happened. A single touch needs no sort,
-        // so skip the array allocation on the common path.
-        if touches.count > 1 {
-            for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
-                self.begin_tracking(touch)
+    @objc private func activate(_ sender: KeyButton) {
+        guard let layout = self.layout, !sender.isHidden else { return }
+        self.perform_key(layout.keys[sender.tag].action)
+    }
+
+    // Observe touches before an edge gesture can delay delivery to the view. Stay in
+    // .possible until the last finger lifts so Lex never claims the system gesture.
+    private final class KeyTouchRecognizer: UIGestureRecognizer {
+        // Layout changes can clear the keyboard's presses while fingers are still down.
+        private var active_touches = 0
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let keyboard = self.view as? KeyboardView else { return }
+            self.active_touches += touches.count
+            if touches.count == 1, let touch = touches.first {
+                keyboard.begin(touch)
+            } else {
+                for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+                    keyboard.begin(touch)
+                }
             }
-        } else {
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let keyboard = self.view as? KeyboardView else { return }
+            for touch in touches { keyboard.move(touch) }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            self.finish(touches, cancelled: false)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            self.finish(touches, cancelled: true)
+        }
+
+        private func finish(_ touches: Set<UITouch>, cancelled: Bool) {
+            guard let keyboard = self.view as? KeyboardView else { return }
             for touch in touches {
-                self.begin_tracking(touch)
+                if !cancelled { keyboard.move(touch) }
+                keyboard.finish(touch, cancelled: cancelled)
             }
+            keyboard.flush_presses()
+            self.active_touches -= touches.count
+            if self.active_touches == 0 { self.state = .failed }
+        }
+
+        override func reset() {
+            super.reset()
+            self.active_touches = 0
+            (self.view as? KeyboardView)?.cancel_tracking()
         }
     }
 
-    private func begin_tracking(_ touch: UITouch) {
-        let point = touch.location(in: self)
-        guard let button = self.key_button(at: point) else {
-            return
-        }
-
-        let touch_id = ObjectIdentifier(touch)
-        self.active_touches[touch_id] = ActiveTouch(button: button, inside: true)
-        button.isHighlighted = true
-        self.key_touch_down(button, touch_id: touch_id)
+    private func begin(_ touch: UITouch) {
+        guard let index = self.layout?.index(at: touch.location(in: self)) else { return }
+        // Another finger must not type into an ongoing repeat deletion.
+        if self.repeat_touch != nil { self.stop_repeat() }
+        self.presses.append(Press(id: ObjectIdentifier(touch), start: index, index: index))
+        self.buttons[index].isHighlighted = true
+        self.flush_presses()
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let touch_id = ObjectIdentifier(touch)
-            guard var active_touch = self.active_touches[touch_id] else {
-                continue
-            }
+    private func move(_ touch: UITouch) {
+        let id = ObjectIdentifier(touch)
+        guard let layout = self.layout,
+            let i = self.presses.firstIndex(where: { $0.id == id && !$0.lifted })
+        else { return }
+        let press = self.presses[i]
+        let index = layout.slide(
+            from: press.start, retaining: press.index, to: touch.location(in: self)
+        )
+        guard index != press.index else { return }
+        self.presses[i].index = index
+        if let old = press.index { self.refresh_highlight(old) }
+        if let index { self.buttons[index].isHighlighted = true }
+        if self.repeat_touch == id { self.stop_repeat() }
+    }
 
-            let point = touch.location(in: self)
-            let inside = self.point(point, inside: active_touch.button)
-            if inside != active_touch.inside {
-                active_touch.inside = inside
-                active_touch.button.isHighlighted = inside
-                self.active_touches[touch_id] = active_touch
+    private func refresh_highlight(_ index: Int) {
+        self.buttons[index].isHighlighted = self.presses.contains { !$0.lifted && $0.index == index }
+    }
 
-                if !inside, case .backspace = active_touch.button.spec.action {
-                    self.stop_backspace_repeat(touch_id: touch_id)
+    private func finish(_ touch: UITouch, cancelled: Bool) {
+        let id = ObjectIdentifier(touch)
+        guard let i = self.presses.firstIndex(where: { $0.id == id && !$0.lifted }) else { return }
+        let press = self.presses[i]
+        if self.repeat_touch == id { self.stop_repeat() }
+        if cancelled || press.sent || press.index == nil {
+            self.presses.remove(at: i)
+        } else {
+            self.presses[i].lifted = true
+        }
+        if let index = press.index { self.refresh_highlight(index) }
+    }
+
+    private func flush_presses() {
+        while let i = self.presses.firstIndex(where: { !$0.sent }) {
+            let press = self.presses[i]
+            guard let index = press.index, let action = self.layout?.keys[index].action else { return }
+            if press.lifted {
+                self.presses.remove(at: i)
+            } else {
+                switch action {
+                case .shift, .plane: break
+                case .backspace:
+                    if i == self.presses.count - 1 { self.start_repeat(press.id) }
+                default: return
                 }
+                self.presses[i].sent = true
             }
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let touch_id = ObjectIdentifier(touch)
-            guard let active_touch = self.active_touches.removeValue(forKey: touch_id) else {
-                continue
-            }
-
-            active_touch.button.isHighlighted = false
-
-            if case .backspace = active_touch.button.spec.action {
-                self.stop_backspace_repeat(touch_id: touch_id)
-            }
-        }
-
-        self.flush_pending_update_if_idle()
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let touch_id = ObjectIdentifier(touch)
-            guard let active_touch = self.active_touches.removeValue(forKey: touch_id) else {
-                continue
-            }
-
-            active_touch.button.isHighlighted = false
-            if case .backspace = active_touch.button.spec.action {
-                self.stop_backspace_repeat(touch_id: touch_id)
-            }
-        }
-
-        self.flush_pending_update_if_idle()
-    }
-
-    private func key_button(at point: CGPoint) -> KeyButton? {
-        self.layoutIfNeeded()
-
-        guard !self.rows.isEmpty, !self.bounds.isEmpty else {
-            return nil
-        }
-
-        let bounded_point = CGPoint(
-            x: min(max(point.x, self.bounds.minX), self.bounds.maxX),
-            y: min(max(point.y, self.bounds.minY), self.bounds.maxY)
-        )
-
-        guard let row = self.row(at: bounded_point.y) else {
-            return nil
-        }
-
-        return self.button(in: row, at: bounded_point.x)
-    }
-
-    private func row(at y: CGFloat) -> [KeyButton]? {
-        var best_row: [KeyButton]?
-        var best_distance = CGFloat.greatestFiniteMagnitude
-
-        for row in self.rows {
-            guard let frame = row.first?.hit_frame else {
-                continue
-            }
-
-            let expanded_frame = frame.insetBy(dx: 0, dy: -Self.trigger_cell_overlap)
-            if y >= expanded_frame.minY, y <= expanded_frame.maxY {
-                return row
-            }
-
-            let distance = abs(y - frame.midY)
-            if distance < best_distance {
-                best_distance = distance
-                best_row = row
-            }
-        }
-
-        return best_row
-    }
-
-    private func button(in row: [KeyButton], at x: CGFloat) -> KeyButton? {
-        var best_button: KeyButton?
-        var best_distance = CGFloat.greatestFiniteMagnitude
-
-        for button in row {
-            guard let frame = button.hit_frame else {
-                continue
-            }
-
-            let expanded_frame = frame.insetBy(dx: -Self.trigger_cell_overlap, dy: 0)
-            if x >= expanded_frame.minX, x <= expanded_frame.maxX {
-                return button
-            }
-
-            let distance = abs(x - frame.midX)
-            if distance < best_distance {
-                best_distance = distance
-                best_button = button
-            }
-        }
-
-        return best_button
-    }
-
-    private func point(_ point: CGPoint, inside button: KeyButton) -> Bool {
-        let frame = button.hit_frame ?? button.frame
-        let expanded_frame = frame.insetBy(
-            dx: -Self.trigger_cell_overlap,
-            dy: -Self.trigger_cell_overlap
-        )
-        return point.x >= expanded_frame.minX
-            && point.x <= expanded_frame.maxX
-            && point.y >= expanded_frame.minY
-            && point.y <= expanded_frame.maxY
-    }
-
-    private func flush_pending_update_if_idle() {
-        if self.active_touches.isEmpty, self.pending_update != .none {
-            self.apply_update(self.pending_update)
+            self.perform_key(action)
         }
     }
 
     func cancel_tracking() {
-        self.backspace_timer?.invalidate()
-        self.backspace_timer = nil
-        self.repeating_backspace_touch = nil
-
-        for active_touch in self.active_touches.values {
-            active_touch.button.isHighlighted = false
+        self.stop_repeat()
+        for press in self.presses {
+            if let index = press.index { self.buttons[index].isHighlighted = false }
         }
-        self.active_touches.removeAll()
-
-        if self.pending_update != .none {
-            self.apply_update(self.pending_update)
-        }
+        self.presses.removeAll(keepingCapacity: true)
     }
 
-    // MARK: Model
-
-    // Stable per-plane layout, computed once. Only the title text (shift case,
-    // return label) and colors vary at runtime; the key set, widths and styles
-    // here never change, so this allocates exactly once for the process.
-    private static func template(for plane: KeyPlane) -> [[KeySpec]] {
-        switch plane {
-        case .letters:
-            return [
-                ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map(letter_spec),
-                ["a", "s", "d", "f", "g", "h", "j", "k", "l"].map(letter_spec),
-                [shift_spec]
-                    + ["z", "x", "c", "v", "b", "n", "m"].map(letter_spec)
-                    + [backspace_spec],
-                bottom_row(plane_key: plane_spec(.numbers, "123", width: .ratio(1.4))),
-            ]
-
-        case .numbers:
-            return [
-                ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map(symbol_spec),
-                ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""].map(symbol_spec),
-                [plane_spec(.symbols, "#+=", width: .fill)]
-                    + [".", ",", "?", "!", "'"].map(symbol_spec)
-                    + [backspace_spec],
-                bottom_row(plane_key: plane_spec(.letters, "ABC", width: .ratio(1.4))),
-            ]
-
-        case .symbols:
-            return [
-                ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="].map(symbol_spec),
-                ["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"].map(symbol_spec),
-                [plane_spec(.numbers, "123", width: .fill)]
-                    + [".", ",", "?", "!", "'"].map(symbol_spec)
-                    + [backspace_spec],
-                bottom_row(plane_key: plane_spec(.letters, "ABC", width: .ratio(1.4))),
-            ]
-        }
-    }
-
-    // The globe (next-keyboard) key occupies the system's emoji slot; it is part
-    // of every plane's template but only routed when iOS does not supply its own
-    // input-mode switcher (see activate_current_plane). Lex is always Telex, so
-    // switching keyboards is how the user types plain Latin / other languages.
-    private static func bottom_row(plane_key: KeySpec) -> [KeySpec] {
-        return [
-            plane_key,
-            KeySpec(
-                action: .nextKeyboard,
-                kind: .symbol(name: "globe", label: "next keyboard"),
-                width: .ratio(1.4),
-                style: .function
-            ),
-            KeySpec(action: .space, kind: .space, width: .fill, style: .letter),
-            KeySpec(action: .character("."), kind: .text("."), width: .unit, style: .letter),
-            KeySpec(action: .enter, kind: .enter, width: .ratio(1.4), style: .function),
-        ]
-    }
-
-    private static func letter_spec(_ base: String) -> KeySpec {
-        return KeySpec(
-            action: .character(base),
-            kind: .letter(lower: base, upper: base.uppercased()),
-            width: .unit,
-            style: .letter
-        )
-    }
-
-    private static func symbol_spec(_ symbol: String) -> KeySpec {
-        return KeySpec(action: .character(symbol), kind: .text(symbol), width: .unit, style: .letter)
-    }
-
-    private static func plane_spec(_ target: KeyPlane, _ display: String, width: KeyWidth) -> KeySpec {
-        return KeySpec(action: .plane(target), kind: .text(display), width: width, style: .function)
-    }
-
-    private static let shift_spec = KeySpec(
-        action: .shift, kind: .shift, width: .fill, style: .function
-    )
-    private static let backspace_spec = KeySpec(
-        action: .backspace,
-        kind: .symbol(name: "delete.left", label: "delete"),
-        width: .fill,
-        style: .function
-    )
-
-    // MARK: Buttons
-
-    private func make_button(_ spec: KeySpec) -> KeyButton {
-        let button = KeyButton(type: .system)
-        button.spec = spec
-        button.isMultipleTouchEnabled = true
-        button.isExclusiveTouch = false
-        button.layer.cornerRadius = 8
-        button.layer.cornerCurve = .continuous
-        self.render_content(button)
-        self.apply_colors(to: button)
-        return button
-    }
-
-    // Apply the resolved content to a button: render either a title or an SF
-    // Symbol image and always clear the unused representation, so a return-key
-    // icon never leaves a stale title behind it (or vice versa). Letters never
-    // shrink (single glyph); function text may shrink for long fallback labels
-    // such as "Emergency Call". Symbol/blank keys carry an explicit VoiceOver
-    // label since they have no title to read.
-    private func render_content(_ button: KeyButton) {
-        switch self.resolve_content(for: button.spec) {
-        case .text(let text):
-            button.setImage(nil, for: .normal)
-            button.setTitle(text, for: .normal)
-            button.accessibilityLabel = nil
-            let is_letter = button.spec.style == .letter
-            button.titleLabel?.font = is_letter ? Self.letter_font : Self.function_font
-            button.titleLabel?.adjustsFontSizeToFitWidth = !is_letter
-            button.titleLabel?.minimumScaleFactor = 0.5
-        case .symbol(let name, let label):
-            button.setTitle(nil, for: .normal)
-            button.setImage(
-                UIImage(systemName: name, withConfiguration: Self.symbol_config),
-                for: .normal
-            )
-            button.accessibilityLabel = label
-        case .blank(let label):
-            button.setTitle(nil, for: .normal)
-            button.setImage(nil, for: .normal)
-            button.accessibilityLabel = label
-        }
-    }
-
-    // Colors for one appearance. The two palettes are shared constants so a
-    // recolor reuses existing UIColor objects instead of allocating per button.
-    private struct Palette {
-        let letter_bg: UIColor
-        let function_bg: UIColor
-        let active_bg: UIColor
-        let text: UIColor
-    }
-
-    private static let light_palette = Palette(
-        letter_bg: .white,
-        function_bg: UIColor(white: 0.68, alpha: 1),
-        active_bg: .white,
-        text: .black
-    )
-    private static let dark_palette = Palette(
-        letter_bg: UIColor(white: 0.42, alpha: 1),
-        function_bg: UIColor(white: 0.27, alpha: 1),
-        active_bg: UIColor(white: 0.62, alpha: 1),
-        text: .white
-    )
-
-    private func apply_colors(to button: KeyButton) {
-        let palette = self.is_dark ? Self.dark_palette : Self.light_palette
-
-        button.setTitleColor(palette.text, for: .normal)
-        // SF Symbols render as template images on a .system button; tint them
-        // from the same semantic color as titles so icons track light/dark.
-        button.tintColor = palette.text
-
-        switch button.spec.style {
-        case .letter:
-            button.backgroundColor = palette.letter_bg
-        case .function:
-            if case .shift = button.spec.action, self.shift_state != .off {
-                button.backgroundColor = palette.active_bg
-            } else {
-                button.backgroundColor = palette.function_bg
-            }
-        }
-    }
-
-    // MARK: Actions
-
-    private func key_touch_down(_ sender: KeyButton, touch_id: ObjectIdentifier) {
-        switch sender.spec.action {
-        case .backspace:
-            self.backspace_touch_down(touch_id: touch_id)
-        default:
-            self.key_pressed(sender)
-        }
-    }
-
-    private func key_pressed(_ sender: KeyButton) {
-        let action = sender.spec.action
+    private func perform_key(_ action: KeyAction) {
+        if action != .shift { self.last_shift_tap = 0 }
         switch action {
         case .plane(let target):
             self.plane = target
-            // Plane switch changes the button set and widths: structural.
-            self.request_update(.structural)
+            self.update_layout(force: true)
         case .shift:
-            self.handle_shift_tap()
-            // Only letter titles and the shift key colour change: in-place.
-            self.request_update(.in_place)
-        case .character:
-            self.delegate?.keyboard_view(
-                self,
-                didEmit: .character(self.character_text(for: sender))
-            )
-            // One-shot shift reverts after a letter, like the system keyboard.
-            if self.plane == .letters, self.shift_state == .on {
-                self.shift_state = .off
-                // Only letter titles and the shift key colour change: in-place.
-                self.request_update(.in_place)
+            let now = ProcessInfo.processInfo.systemUptime
+            if self.shift == .locked {
+                self.set_shift(.off)
+            } else if now - self.last_shift_tap < 0.3 {
+                self.set_shift(.locked)
+            } else {
+                self.set_shift(self.shift == .off ? .on : .off)
             }
+            self.last_shift_tap = now
+        case .character(let text) where self.shift != .off && text.first?.isLetter == true:
+            if self.shift == .on { self.set_shift(.off) }
+            self.emit?(.character(text.uppercased()))
         default:
-            self.delegate?.keyboard_view(self, didEmit: action)
+            self.emit?(action)
         }
     }
 
-    // The character a key emits. Derived from live shift state for letters (never
-    // from the displayed title, which can lag while updates are deferred under a
-    // held touch); fixed-title keys emit their literal. Letter keys carry their
-    // precomputed lower/upper forms, so this allocates nothing while typing.
-    private func character_text(for sender: KeyButton) -> String {
-        switch sender.spec.kind {
-        case .letter(let lower, let upper):
-            return self.shift_state == .off ? lower : upper
-        case .text(let text):
-            return text
-        case .symbol, .space, .shift, .enter:
-            return ""
-        }
-    }
-
-    private func handle_shift_tap() {
-        let now = Date.timeIntervalSinceReferenceDate
-        if self.shift_state == .locked {
-            self.shift_state = .off
-        } else if now - self.last_shift_tap < 0.3 {
-            self.shift_state = .locked
-        } else {
-            self.shift_state = (self.shift_state == .on) ? .off : .on
-        }
-        self.last_shift_tap = now
-    }
-
-    private func backspace_touch_down(touch_id: ObjectIdentifier) {
-        self.delegate?.keyboard_view(self, didEmit: .backspace)
-        self.backspace_timer?.invalidate()
-        self.repeating_backspace_touch = touch_id
-        // Initial delay, then auto-repeat while held.
-        let delay_timer = Timer(
-            timeInterval: Self.backspace_initial_repeat_delay,
-            repeats: false
-        ) { [weak self] _ in
-            guard let self, self.repeating_backspace_touch == touch_id else {
-                return
-            }
-            let repeat_timer = Timer(
-                timeInterval: Self.backspace_repeat_interval,
-                repeats: true
-            ) { [weak self] _ in
-                guard let self, self.repeating_backspace_touch == touch_id else {
-                    return
+    private func set_shift(_ shift: ShiftState) {
+        self.shift = shift
+        guard let layout = self.layout else { return }
+        UIView.performWithoutAnimation {
+            for (index, key) in layout.keys.enumerated() {
+                switch key.action {
+                case .character(let text) where text.first?.isLetter == true:
+                    self.buttons[index].render(key, shift: shift, return_key: self.return_key)
+                case .shift:
+                    self.buttons[index].render(key, shift: shift, return_key: self.return_key)
+                default: break
                 }
-                self.delegate?.keyboard_view(self, didEmit: .backspace)
             }
-            self.backspace_timer = repeat_timer
-            RunLoop.main.add(repeat_timer, forMode: .common)
         }
-        self.backspace_timer = delay_timer
-        RunLoop.main.add(delay_timer, forMode: .common)
     }
 
-    private func stop_backspace_repeat(touch_id: ObjectIdentifier) {
-        guard self.repeating_backspace_touch == touch_id else {
-            return
+    private func start_repeat(_ id: ObjectIdentifier) {
+        self.stop_repeat()
+        self.repeat_touch = id
+        let timer = Timer(fire: Date(timeIntervalSinceNow: 0.32), interval: 0.055, repeats: true) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.repeat_touch == id else { return }
+                self.emit?(.backspace)
+            }
+        }
+        self.repeat_timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stop_repeat() {
+        self.repeat_timer?.invalidate()
+        self.repeat_timer = nil
+        self.repeat_touch = nil
+    }
+}
+#endif
+
+// MARK: - Keyboard layout and hit testing
+
+enum KeyPlane {
+    case letters, numbers, symbols
+}
+
+enum KeyAction: Equatable {
+    case character(String)
+    case backspace, shift, space, enter, next_keyboard
+    case plane(KeyPlane)
+}
+
+// A single set of rectangles drives both drawing and touch selection. Do not
+// enlarge individual keys: overlapping hit rectangles favor the first match.
+struct KeyboardLayout {
+    struct Key {
+        let action: KeyAction
+        let frame: CGRect
+        let row: Int
+
+        func distance_squared(to point: CGPoint) -> CGFloat {
+            let dx = max(self.frame.minX - point.x, 0, point.x - self.frame.maxX)
+            let dy = max(self.frame.minY - point.y, 0, point.y - self.frame.maxY)
+            return dx * dx + dy * dy
+        }
+    }
+
+    enum Field {
+        case text, web, email
+    }
+
+    let bounds: CGRect
+    let keys: [Key]
+
+    init?(bounds: CGRect, plane: KeyPlane, field: Field, shows_globe: Bool, scale: CGFloat) {
+        // An unattached view can have an unspecified display scale (zero).
+        guard scale > 0, !bounds.isEmpty else { return nil }
+        // In the iOS 27 English layout, the first row spans ten equal pitches.
+        // The second and third letter rows are inset by half and 1.5 pitches.
+        let edge = min(7, bounds.width * 6.5 / 375)
+        let gap = min(7, bounds.width * 6 / 375)
+        let pitch = (bounds.width - 2 * edge + gap) / 10
+        // Keep all four rows the same size. On a 375 pt iPhone the extension ends
+        // 4 pt above the native keys, so the whole grid sits 4 pt higher.
+        let row_pitch = min(54, bounds.height / 4)
+        let key_height = row_pitch * 43 / 54
+        let top = bounds.maxY - 3 * row_pitch - key_height
+        guard pitch - gap >= 16, key_height >= 20 else { return nil }
+
+        var keys: [Key] = []
+        keys.reserveCapacity(33)
+        func pixel(_ value: CGFloat) -> CGFloat {
+            (value * scale).rounded() / scale
+        }
+        func add(_ action: KeyAction, row: Int, column: CGFloat, span: CGFloat = 1) {
+            let left = bounds.minX + edge + column * pitch
+            let right = bounds.minX + edge + (column + span) * pitch - gap
+            let y = top + CGFloat(row) * row_pitch
+            let frame = CGRect(
+                x: pixel(left), y: pixel(y),
+                width: pixel(right) - pixel(left),
+                height: pixel(y + key_height) - pixel(y)
+            )
+            keys.append(Key(action: action, frame: frame, row: row))
+        }
+        func characters(_ text: String, row: Int) {
+            let start = CGFloat(10 - text.count) / 2
+            for (index, character) in text.enumerated() {
+                add(.character(String(character)), row: row, column: start + CGFloat(index))
+            }
         }
 
-        self.backspace_timer?.invalidate()
-        self.backspace_timer = nil
-        self.repeating_backspace_touch = nil
+        switch plane {
+        case .letters:
+            characters("qwertyuiop", row: 0)
+            characters("asdfghjkl", row: 1)
+            add(.shift, row: 2, column: 0, span: 1.3)
+            characters("zxcvbnm", row: 2)
+            add(.backspace, row: 2, column: 8.7, span: 1.3)
+        case .numbers, .symbols:
+            characters(plane == .numbers ? "1234567890" : "[]{}#%^*+=", row: 0)
+            characters(plane == .numbers ? "-/:;()$&@\"" : "_\\|~<>€£¥•", row: 1)
+            // The plane switch and Delete match Shift and Delete on the letters plane, and the
+            // five punctuation keys share the span of "zxcvbnm".
+            add(.plane(plane == .numbers ? .symbols : .numbers), row: 2, column: 0, span: 1.3)
+            for (index, character) in ".,?!'".enumerated() {
+                let column = 1.5 + CGFloat(index) * 1.4
+                add(.character(String(character)), row: 2, column: column, span: 1.4)
+            }
+            add(.backspace, row: 2, column: 8.7, span: 1.3)
+        }
+
+        let left: CGFloat = shows_globe ? 1.25 : 2.5
+        add(.plane(plane == .letters ? .numbers : .letters), row: 3, column: 0, span: left)
+        if shows_globe {
+            add(.next_keyboard, row: 3, column: left, span: left)
+        }
+        // Web fields show a period on every plane. Mail fields also need direct
+        // access to @. With a globe, the numbers plane supplies the dot. Extra
+        // keys take one pitch each from Space, and Return narrows to 1.75 pitches.
+        let email = field == .email
+        let period = field == .web || (email && !shows_globe)
+        let extras: CGFloat = (email ? 1 : 0) + (period ? 1 : 0)
+        let enter_start: CGFloat = extras == 0 ? 7.5 : 8.25
+        let space_end = enter_start - extras
+        add(.space, row: 3, column: 2.5, span: space_end - 2.5)
+        if email { add(.character("@"), row: 3, column: space_end) }
+        if period { add(.character("."), row: 3, column: enter_start - 1) }
+        add(.enter, row: 3, column: enter_start, span: 10 - enter_start)
+
+        self.bounds = bounds
+        self.keys = keys
+    }
+
+    // Compare distances to the visible edges, not centers. This also handles
+    // staggered row corners and wide keys such as Space and Return.
+    func index(at point: CGPoint, retaining previous: Int? = nil) -> Int? {
+        guard self.bounds.contains(point) else { return nil }
+        if let previous, self.keys[previous].frame.contains(point) { return previous }
+        var nearest = 0
+        var distance = CGFloat.greatestFiniteMagnitude
+        for index in self.keys.indices {
+            let candidate = self.keys[index].distance_squared(to: point)
+            if candidate < distance {
+                nearest = index
+                distance = candidate
+                if distance == 0 { break }
+            }
+        }
+        // Apply tolerance only after landing. A finger near a boundary can
+        // jitter without changing keys, but a deliberate slide can retarget.
+        if let previous, previous != nearest {
+            let threshold = distance.squareRoot() + 3
+            if self.keys[previous].distance_squared(to: point) <= threshold * threshold {
+                return previous
+            }
+        }
+        return nearest
+    }
+
+    // A slide may correct typing, but must never delete, submit or switch modes.
+    func slide(from start: Int, retaining previous: Int?, to point: CGPoint) -> Int? {
+        guard let target = self.index(at: point, retaining: previous) else { return nil }
+        if target == start { return start }
+        switch (self.keys[start].action, self.keys[target].action) {
+        case (.character, .character), (.space, .character), (.character, .space): return target
+        default: return nil
+        }
     }
 }
