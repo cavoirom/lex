@@ -726,9 +726,8 @@ final class KeyboardView: UIView {
     private func perform_key(_ action: KeyAction) {
         if action != .shift { self.last_shift_tap = 0 }
         switch action {
-        case .plane(let target):
-            self.plane = target
-            self.update_layout(force: true)
+        case .plane:
+            break
         case .shift:
             let now = ProcessInfo.processInfo.systemUptime
             if self.shift == .locked {
@@ -744,6 +743,12 @@ final class KeyboardView: UIView {
             self.emit?(.character(text.uppercased()))
         default:
             self.emit?(action)
+        }
+
+        let target = self.plane.after(action)
+        if target != self.plane {
+            self.plane = target
+            self.update_layout(force: true)
         }
     }
 
@@ -788,6 +793,14 @@ final class KeyboardView: UIView {
 
 enum KeyPlane {
     case letters, numbers, symbols
+
+    func after(_ action: KeyAction) -> KeyPlane {
+        switch action {
+        case .plane(let target): return target
+        case .space, .enter, .character("'"): return .letters
+        default: return self
+        }
+    }
 }
 
 enum KeyAction: Equatable {

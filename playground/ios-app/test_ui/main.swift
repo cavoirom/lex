@@ -113,6 +113,21 @@ touches.cancel_all { _ in }
 precondition(touches.finish(first, at: enter, in: keyboard) == nil)
 precondition(touches.finish(second, at: numbers_key, in: keyboard) == nil)
 
+// Return switches to ABC on release. A digit can still commit while Return is held.
+let digits = KeyboardLayout(
+    bounds: reference, plane: .numbers, field: .text, shows_globe: true, scale: 3
+)!
+let one = CGPoint(x: digits.keys[0].frame.midX, y: digits.keys[0].frame.midY)
+precondition(touches.begin(first, at: enter, in: digits)!.action == nil)
+precondition(touches.finish(first, at: nil, in: digits)!.action == nil)
+precondition(touches.begin(first, at: enter, in: digits)!.action == nil)
+precondition(touches.begin(second, at: one, in: digits)!.action == .character("1"))
+precondition(touches.finish(second, at: one, in: digits)!.action == nil)
+let released = touches.finish(first, at: enter, in: digits)!.action!
+precondition(released == .enter && KeyPlane.numbers.after(released) == .letters)
+
+let automatic: [KeyAction] = [.space, .enter, .character("'")]
+precondition(!KeyAction.space.on_release && !KeyAction.character("'").on_release)
 for bounds in [reference, CGRect(x: 47, y: 0, width: 718, height: 162)] {
     for plane in [KeyPlane.letters, .numbers, .symbols] {
         for field in [KeyboardLayout.Field.text, .web, .email] {
@@ -121,6 +136,17 @@ for bounds in [reference, CGRect(x: 47, y: 0, width: 718, height: 162)] {
                     bounds: bounds, plane: plane, field: field, shows_globe: globe, scale: 2
                 )!
                 let keys = layout.keys.map(\.action)
+                if plane != .letters {
+                    for action in automatic { precondition(keys.contains(action)) }
+                }
+                for action in keys {
+                    if case .plane(let target) = action {
+                        precondition(plane.after(action) == target)
+                    } else {
+                        let expected = automatic.contains(action) ? KeyPlane.letters : plane
+                        precondition(plane.after(action) == expected)
+                    }
+                }
                 precondition(keys.contains(.next_keyboard) == globe)
                 precondition(keys.last == .enter)
                 let bottom = layout.keys.filter { $0.row == 3 }.map(\.action)
