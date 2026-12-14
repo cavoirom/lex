@@ -111,7 +111,7 @@ final class KeyboardViewController: UIInputViewController {
     private var owned_suffix: String = ""
 
     private let keyboard_view = KeyboardView()
-    private var applied_document_identifier: UUID?
+    private var handling_key = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -130,40 +130,52 @@ final class KeyboardViewController: UIInputViewController {
         self.view.addSubview(self.keyboard_view)
     }
 
+    isolated deinit {
+        // UIKit can keep the root view alive after the controller is gone.
+        self.keyboard_view.removeFromSuperview()
+    }
+
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
-        self.refresh_document(appearing: true)
+        self.end_input()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The host can still be disconnected in viewIsAppearing. Keep the previous layout
+        // until presentation completes, then query the globe requirement once.
+        self.refresh_layout(shows_globe: self.needsInputModeSwitchKey)
         self.keyboard_view.isUserInteractionEnabled = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        self.applied_document_identifier = nil
-        self.keyboard_view.cancel_tracking()
         self.keyboard_view.isUserInteractionEnabled = false
+        self.end_input()
         super.viewWillDisappear(animated)
     }
 
-    override func textDidChange(_ textInput: UITextInput?) {
-        // Ignore callbacks before attachment and during dismissal.
-        guard self.applied_document_identifier != nil else { return }
-        self.refresh_document(appearing: false)
+    override func textWillChange(_ textInput: UITextInput?) {
+        // A field switch can leave the keyboard visible and the text before the cursor unchanged.
+        guard self.keyboard_view.isUserInteractionEnabled, !self.handling_key else { return }
+        self.end_input()
     }
 
-    private func refresh_document(appearing: Bool) {
+    override func textDidChange(_ textInput: UITextInput?) {
+        guard self.keyboard_view.isUserInteractionEnabled, !self.handling_key else { return }
+        self.refresh_layout(shows_globe: self.keyboard_view.shows_globe)
+    }
+
+    private func end_input() {
+        self.keyboard_view.cancel_tracking()
+        self.reset_composition()
+    }
+
+    private func refresh_layout(shows_globe: Bool) {
         let proxy = self.textDocumentProxy
-        let document_identifier = proxy.documentIdentifier
-        if document_identifier != self.applied_document_identifier {
-            self.keyboard_view.cancel_tracking()
-            self.applied_document_identifier = document_identifier
-            self.reset_composition()
-        } else if !appearing {
-            self.keyboard_view.update_return_key(proxy.returnKeyType ?? .default)
-            return
-        }
         self.keyboard_view.configure(
             type: proxy.keyboardType ?? .default,
             return_key: proxy.returnKeyType ?? .default,
-            shows_globe: self.needsInputModeSwitchKey
+            shows_globe: shows_globe
         )
     }
 
@@ -177,12 +189,8 @@ final class KeyboardViewController: UIInputViewController {
         self.owned_suffix.removeAll(keepingCapacity: true)
     }
 
-    // Detect host edits that happened outside our control while the document
-    // identity stayed the same — the field being cleared after a send, or the
-    // caret being moved by a tap. textDidChange cannot distinguish these from our
-    // own edits, so we check here, at the start of a fresh key, where any prior
-    // edit of ours has fully settled: if the text before the caret no longer ends
-    // with the word we believe we composed, the world changed and we start over.
+    // A host can clear the field or move the cursor without notifying the keyboard.
+    // Check the suffix at the next key, after any edits from the previous key have settled.
     private func reconcile_external_change(_ proxy: UITextDocumentProxy) {
         guard !self.owned_suffix.isEmpty else {
             return
@@ -297,6 +305,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle_action(_ action: KeyAction) {
+        // Ignore change callbacks during Lex's own delete/insert sequence.
+        self.handling_key = true
+        defer { self.handling_key = false }
         switch action {
         case .character(let text):
             self.handle_character(text)
@@ -514,8 +525,8 @@ final class KeyboardView: UIView {
     private var layout: KeyboardLayout?
     private var display_scale: CGFloat = 0
     private var plane: KeyPlane = .letters
-    private var field: KeyboardLayout.Field?
-    private var shows_globe = false
+    private var field: KeyboardLayout.Field = .text
+    private(set) var shows_globe = false
     private var return_key: UIReturnKeyType = .default
     private var shift: ShiftState = .off
     private var last_shift_tap: TimeInterval = 0
@@ -535,6 +546,7 @@ final class KeyboardView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        self.isUserInteractionEnabled = false
         self.isMultipleTouchEnabled = true
         self.clipsToBounds = true
         // Fully transparent gaps can lose touches before the keyboard receives them.
@@ -575,7 +587,7 @@ final class KeyboardView: UIView {
         }
     }
 
-    func update_return_key(_ return_key: UIReturnKeyType) {
+    private func update_return_key(_ return_key: UIReturnKeyType) {
         guard self.return_key != return_key else { return }
         self.return_key = return_key
         guard let keys = self.layout?.keys, let key = keys.last else { return }
@@ -590,7 +602,6 @@ final class KeyboardView: UIView {
     }
 
     private func update_layout(force: Bool) {
-        guard let field = self.field else { return }
         let bounds = self.bounds.inset(by: self.safeAreaInsets)
         let scale = self.traitCollection.displayScale
         guard force || self.layout?.bounds != bounds || self.display_scale != scale else { return }
@@ -598,7 +609,7 @@ final class KeyboardView: UIView {
         let needs_content = force || self.layout == nil
         self.display_scale = scale
         self.layout = KeyboardLayout(
-            bounds: bounds, plane: self.plane, field: field,
+            bounds: bounds, plane: self.plane, field: self.field,
             shows_globe: self.shows_globe, scale: scale
         )
         // A host can briefly supply an unusable frame. Keep the last paint
@@ -633,7 +644,7 @@ final class KeyboardView: UIView {
     }
 
     @objc private func activate(_ sender: KeyButton) {
-        guard let layout = self.layout, !sender.isHidden else { return }
+        guard self.isUserInteractionEnabled, let layout = self.layout, !sender.isHidden else { return }
         self.perform_key(layout.keys[sender.tag].action)
     }
 
