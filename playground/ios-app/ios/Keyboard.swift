@@ -1,6 +1,6 @@
 import CoreGraphics
 
-// The macOS layout tests use the same geometry without UIKit or liblex.
+// The macOS tests use the same geometry and touch handling without UIKit or liblex.
 #if os(iOS)
 import CoreText
 import UIKit
@@ -532,17 +532,7 @@ final class KeyboardView: UIView {
     private var last_shift_tap: TimeInterval = 0
     private var repeat_timer: Timer?
     private var repeat_touch: ObjectIdentifier?
-
-    // Retain landing order even if the second thumb lifts first. Shift and
-    // Delete can fire while held, but must never pass an earlier pending tap.
-    private struct Press {
-        let id: ObjectIdentifier
-        let start: Int
-        var index: Int?
-        var lifted = false
-        var sent = false
-    }
-    private var presses: [Press] = []
+    private var touches = KeyboardTouches()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -553,7 +543,6 @@ final class KeyboardView: UIView {
         self.isOpaque = false
         self.backgroundColor = UIColor(white: 0, alpha: 0.001)
         self.buttons.reserveCapacity(33)
-        self.presses.reserveCapacity(4)
 
         let recognizer = KeyTouchRecognizer(target: nil, action: nil)
         recognizer.delaysTouchesEnded = false
@@ -682,10 +671,8 @@ final class KeyboardView: UIView {
         private func finish(_ touches: Set<UITouch>, cancelled: Bool) {
             guard let keyboard = self.view as? KeyboardView else { return }
             for touch in touches {
-                if !cancelled { keyboard.move(touch) }
                 keyboard.finish(touch, cancelled: cancelled)
             }
-            keyboard.flush_presses()
             self.active_touches -= touches.count
             if self.active_touches == 0 { self.state = .failed }
         }
@@ -698,72 +685,42 @@ final class KeyboardView: UIView {
     }
 
     private func begin(_ touch: UITouch) {
-        guard let index = self.layout?.index(at: touch.location(in: self)) else { return }
+        let id = ObjectIdentifier(touch)
+        guard let layout = self.layout,
+            let press = self.touches.begin(id, at: touch.location(in: self), in: layout)
+        else { return }
         // Another finger must not type into an ongoing repeat deletion.
         if self.repeat_touch != nil { self.stop_repeat() }
-        self.presses.append(Press(id: ObjectIdentifier(touch), start: index, index: index))
-        self.buttons[index].isHighlighted = true
-        self.flush_presses()
+        self.buttons[press.index].isHighlighted = true
+        guard let action = press.action else { return }
+        if action == .backspace { self.start_repeat(id) }
+        self.perform_key(action)
     }
 
     private func move(_ touch: UITouch) {
         let id = ObjectIdentifier(touch)
         guard let layout = self.layout,
-            let i = self.presses.firstIndex(where: { $0.id == id && !$0.lifted })
+            let index = self.touches.move(id, to: touch.location(in: self), in: layout)
         else { return }
-        let press = self.presses[i]
-        let index = layout.slide(
-            from: press.start, retaining: press.index, to: touch.location(in: self)
-        )
-        guard index != press.index else { return }
-        self.presses[i].index = index
-        if let old = press.index { self.refresh_highlight(old) }
-        if let index { self.buttons[index].isHighlighted = true }
+        self.buttons[index].isHighlighted = self.touches.is_pressed(index)
         if self.repeat_touch == id { self.stop_repeat() }
-    }
-
-    private func refresh_highlight(_ index: Int) {
-        self.buttons[index].isHighlighted = self.presses.contains { !$0.lifted && $0.index == index }
     }
 
     private func finish(_ touch: UITouch, cancelled: Bool) {
         let id = ObjectIdentifier(touch)
-        guard let i = self.presses.firstIndex(where: { $0.id == id && !$0.lifted }) else { return }
-        let press = self.presses[i]
+        guard let layout = self.layout,
+            let press = self.touches.finish(
+                id, at: cancelled ? nil : touch.location(in: self), in: layout
+            )
+        else { return }
         if self.repeat_touch == id { self.stop_repeat() }
-        if cancelled || press.sent || press.index == nil {
-            self.presses.remove(at: i)
-        } else {
-            self.presses[i].lifted = true
-        }
-        if let index = press.index { self.refresh_highlight(index) }
-    }
-
-    private func flush_presses() {
-        while let i = self.presses.firstIndex(where: { !$0.sent }) {
-            let press = self.presses[i]
-            guard let index = press.index, let action = self.layout?.keys[index].action else { return }
-            if press.lifted {
-                self.presses.remove(at: i)
-            } else {
-                switch action {
-                case .shift, .plane: break
-                case .backspace:
-                    if i == self.presses.count - 1 { self.start_repeat(press.id) }
-                default: return
-                }
-                self.presses[i].sent = true
-            }
-            self.perform_key(action)
-        }
+        self.buttons[press.index].isHighlighted = self.touches.is_pressed(press.index)
+        if let action = press.action { self.perform_key(action) }
     }
 
     func cancel_tracking() {
         self.stop_repeat()
-        for press in self.presses {
-            if let index = press.index { self.buttons[index].isHighlighted = false }
-        }
-        self.presses.removeAll(keepingCapacity: true)
+        self.touches.cancel_all { index in self.buttons[index].isHighlighted = false }
     }
 
     private func perform_key(_ action: KeyAction) {
@@ -807,7 +764,6 @@ final class KeyboardView: UIView {
     }
 
     private func start_repeat(_ id: ObjectIdentifier) {
-        self.stop_repeat()
         self.repeat_touch = id
         let timer = Timer(fire: Date(timeIntervalSinceNow: 0.32), interval: 0.055, repeats: true) {
             [weak self] _ in
@@ -838,6 +794,74 @@ enum KeyAction: Equatable {
     case character(String)
     case backspace, shift, space, enter, next_keyboard
     case plane(KeyPlane)
+
+    var on_release: Bool {
+        switch self {
+        case .enter, .next_keyboard: return true
+        default: return false
+        }
+    }
+}
+
+// Each finger owns its original key. No touch waits for another finger to lift.
+struct KeyboardTouches {
+    private struct Press {
+        let id: ObjectIdentifier
+        let index: Int
+        var inside = true
+
+        func contains(_ point: CGPoint, in layout: KeyboardLayout) -> Bool {
+            layout.index(at: point, retaining: self.inside ? self.index : nil) == self.index
+        }
+    }
+    private var presses: [Press] = []
+
+    init() {
+        self.presses.reserveCapacity(4)
+    }
+
+    func is_pressed(_ index: Int) -> Bool {
+        self.presses.contains { $0.index == index && $0.inside }
+    }
+
+    mutating func begin(_ id: ObjectIdentifier, at point: CGPoint, in layout: KeyboardLayout)
+        -> (index: Int, action: KeyAction?)?
+    {
+        guard let index = layout.index(at: point) else { return nil }
+        self.presses.append(Press(id: id, index: index))
+        let action = layout.keys[index].action
+        return (index, action.on_release ? nil : action)
+    }
+
+    // Only Delete repeat and release actions depend on the finger's current position.
+    mutating func move(_ id: ObjectIdentifier, to point: CGPoint, in layout: KeyboardLayout) -> Int? {
+        guard let i = self.presses.firstIndex(where: { $0.id == id }) else { return nil }
+        let press = self.presses[i]
+        let action = layout.keys[press.index].action
+        guard action.on_release || action == .backspace else { return nil }
+        let inside = press.contains(point, in: layout)
+        guard inside != press.inside else { return nil }
+        self.presses[i].inside = inside
+        return press.index
+    }
+
+    // A cancelled touch has no release point. UIKit can end a touch without a final move.
+    mutating func finish(_ id: ObjectIdentifier, at point: CGPoint?, in layout: KeyboardLayout)
+        -> (index: Int, action: KeyAction?)?
+    {
+        guard let i = self.presses.firstIndex(where: { $0.id == id }) else { return nil }
+        let press = self.presses.remove(at: i)
+        let action = layout.keys[press.index].action
+        guard action.on_release, let point, press.contains(point, in: layout) else {
+            return (press.index, nil)
+        }
+        return (press.index, action)
+    }
+
+    mutating func cancel_all(_ clear_highlight: (Int) -> Void) {
+        for press in self.presses { clear_highlight(press.index) }
+        self.presses.removeAll(keepingCapacity: true)
+    }
 }
 
 // A single set of rectangles drives both drawing and touch selection. Do not
@@ -957,8 +981,7 @@ struct KeyboardLayout {
                 if distance == 0 { break }
             }
         }
-        // Apply tolerance only after landing. A finger near a boundary can
-        // jitter without changing keys, but a deliberate slide can retarget.
+        // Keep slight finger movement near a boundary from cancelling a held key.
         if let previous, previous != nearest {
             let threshold = distance.squareRoot() + 3
             if self.keys[previous].distance_squared(to: point) <= threshold * threshold {
@@ -966,15 +989,5 @@ struct KeyboardLayout {
             }
         }
         return nearest
-    }
-
-    // A slide may correct typing, but must never delete, submit or switch modes.
-    func slide(from start: Int, retaining previous: Int?, to point: CGPoint) -> Int? {
-        guard let target = self.index(at: point, retaining: previous) else { return nil }
-        if target == start { return start }
-        switch (self.keys[start].action, self.keys[target].action) {
-        case (.character, .character), (.space, .character), (.character, .space): return target
-        default: return nil
-        }
     }
 }
