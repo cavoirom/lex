@@ -328,10 +328,6 @@ final class KeyboardViewController: UIInputViewController {
 
 // MARK: - Keyboard view and touch handling
 
-private enum ShiftState {
-    case off, on, locked
-}
-
 // A plain control, not a UIButton: with Show Borders on, iOS underlines every UIButton title,
 // but the native keyboard draws no underline.
 private final class KeyButton: UIControl {
@@ -528,8 +524,11 @@ final class KeyboardView: UIView {
     private var field: KeyboardLayout.Field = .text
     private(set) var shows_globe = false
     private var return_key: UIReturnKeyType = .default
-    private var shift: ShiftState = .off
-    private var last_shift_tap: TimeInterval = 0
+    private var shift = ShiftKey() {
+        didSet {
+            if self.shift.state != oldValue.state { self.render_shift() }
+        }
+    }
     private var repeat_timer: Timer?
     private var repeat_touch: ObjectIdentifier?
     private var touches = KeyboardTouches()
@@ -581,7 +580,8 @@ final class KeyboardView: UIView {
         self.return_key = return_key
         guard let keys = self.layout?.keys, let key = keys.last else { return }
         UIView.performWithoutAnimation {
-            self.buttons[keys.count - 1].render(key, shift: self.shift, return_key: return_key)
+            self.buttons[keys.count - 1].render(
+                key, shift: self.shift.state, return_key: return_key)
         }
     }
 
@@ -617,7 +617,7 @@ final class KeyboardView: UIView {
                 button.frame = key.frame
                 button.isHidden = false
                 if needs_content {
-                    button.render(key, shift: self.shift, return_key: self.return_key)
+                    button.render(key, shift: self.shift.state, return_key: self.return_key)
                 }
             }
             for button in self.buttons.dropFirst(layout.keys.count) {
@@ -692,9 +692,17 @@ final class KeyboardView: UIView {
         // Another finger must not type into an ongoing repeat deletion.
         if self.repeat_touch != nil { self.stop_repeat() }
         self.buttons[press.index].isHighlighted = true
-        guard let action = press.action else { return }
+        guard let action = press.action else {
+            // Return and Globe act on release. For a Shift hold, they count as another key now.
+            self.shift.key(input: false)
+            return
+        }
         if action == .backspace { self.start_repeat(id) }
-        self.perform_key(action)
+        if action == .shift {
+            self.shift.press(at: touch.timestamp)
+        } else {
+            self.perform_key(action)
+        }
     }
 
     private func move(_ touch: UITouch) {
@@ -714,47 +722,52 @@ final class KeyboardView: UIView {
             )
         else { return }
         if self.repeat_touch == id { self.stop_repeat() }
-        self.buttons[press.index].isHighlighted = self.touches.is_pressed(press.index)
+        let pressed = self.touches.is_pressed(press.index)
+        // The last finger on Shift ends the hold, also when its touch is cancelled.
+        if !pressed && layout.keys[press.index].action == .shift {
+            self.shift.release(at: touch.timestamp)
+        }
+        self.buttons[press.index].isHighlighted = pressed
         if let action = press.action { self.perform_key(action) }
     }
 
     func cancel_tracking() {
         self.stop_repeat()
+        self.shift.release(at: ProcessInfo.processInfo.systemUptime)
         self.touches.cancel_all { index in self.buttons[index].isHighlighted = false }
     }
 
     private func perform_key(_ action: KeyAction) {
-        if action != .shift { self.last_shift_tap = 0 }
         switch action {
+        case .shift:
+            // Only assistive technologies get here. They activate Shift as a quick tap.
+            let now = ProcessInfo.processInfo.systemUptime
+            self.shift.press(at: now)
+            self.shift.release(at: now)
+        case .plane where self.shift.held:
+            return
         case .plane:
             break
-        case .shift:
-            let now = ProcessInfo.processInfo.systemUptime
-            if self.shift == .locked {
-                self.set_shift(.off)
-            } else if now - self.last_shift_tap < 0.3 {
-                self.set_shift(.locked)
-            } else {
-                self.set_shift(self.shift == .off ? .on : .off)
-            }
-            self.last_shift_tap = now
-        case .character(let text) where self.shift != .off && text.first?.isLetter == true:
-            if self.shift == .on { self.set_shift(.off) }
+        case .character(let text) where text.first?.isLetter == true && self.shift.state != .off:
+            self.shift.key(input: true)
             self.emit?(.character(text.uppercased()))
         default:
+            self.shift.key(input: action != .next_keyboard)
             self.emit?(action)
         }
 
         let target = self.plane.after(action)
         if target != self.plane {
+            // Shift is on the letters plane only.
+            self.shift = ShiftKey()
             self.plane = target
             self.update_layout(force: true)
         }
     }
 
-    private func set_shift(_ shift: ShiftState) {
-        self.shift = shift
+    private func render_shift() {
         guard let layout = self.layout else { return }
+        let shift = self.shift.state
         UIView.performWithoutAnimation {
             for (index, key) in layout.keys.enumerated() {
                 switch key.action {
@@ -813,6 +826,55 @@ enum KeyAction: Equatable {
         case .enter, .next_keyboard: return true
         default: return false
         }
+    }
+}
+
+enum ShiftState {
+    case off, on, locked
+}
+
+// Implements docs/shift-key-specification.md. Times are seconds since system startup.
+struct ShiftKey {
+    // The limit for a quick tap and for a double tap.
+    static let tap_limit = 0.3
+
+    private(set) var state = ShiftState.off
+    // The caller releases Shift when the last finger on it comes up.
+    private(set) var held = false
+    // The state before the press that started the hold.
+    private var before = ShiftState.off
+    // Another key went down or acted after the last Shift press.
+    private var other_key = false
+    private var last_press = -Double.infinity
+
+    mutating func press(at time: Double) {
+        guard !self.held else { return }
+        let double_tap =
+            self.state != .locked && !self.other_key && time - self.last_press < Self.tap_limit
+        self.held = true
+        self.before = self.state
+        self.other_key = false
+        self.last_press = time
+        self.state = double_tap ? .locked : .on
+    }
+
+    mutating func release(at time: Double) {
+        guard self.held else { return }
+        self.held = false
+        // Only a double tap gives locked during a hold, and the release keeps it.
+        guard self.state == .on else { return }
+        let quick = time - self.last_press < Self.tap_limit
+        switch self.before {
+        case .off: self.state = self.other_key ? .off : .on
+        case .on: self.state = .off
+        case .locked: self.state = self.other_key || quick ? .off : .on
+        }
+    }
+
+    // Another key goes down or acts. Without a hold, an input ends a one-shot Shift.
+    mutating func key(input: Bool) {
+        self.other_key = true
+        if input && !self.held && self.state == .on { self.state = .off }
     }
 }
 

@@ -202,3 +202,105 @@ for bounds in [CGRect.zero, CGRect(x: 0, y: 0, width: 375, height: 50)] {
 precondition(KeyboardLayout(
     bounds: reference, plane: .letters, field: .text, shows_globe: false, scale: 0
 ) == nil)
+
+// Shift follows docs/shift-key-specification.md. Each case presses Shift at time 0, so a release
+// at 0.3 tests the `<` boundary without rounding. Setup taps use negative times.
+func shift_key(_ state: ShiftState) -> ShiftKey {
+    var shift = ShiftKey()
+    if state != .off {
+        shift.press(at: -10)
+        shift.release(at: -9.9)
+    }
+    if state == .locked {
+        shift.press(at: -9.8)
+        shift.release(at: -9.75)
+    }
+    precondition(shift.state == state && !shift.held)
+    return shift
+}
+let shift_rules: [(before: ShiftState, quick: ShiftState, hold: ShiftState)] = [
+    (.off, .on, .on), (.on, .off, .off), (.locked, .off, .on),
+]
+for rule in shift_rules {
+    for (release, other_key) in [(0.29, false), (0.3, false), (2, false), (0.1, true), (2, true)] {
+        var shift = shift_key(rule.before)
+        shift.press(at: 0)
+        precondition(shift.state == .on && shift.held)
+        if other_key {
+            // Hold Shift and type "PV": Shift stays on for both letters. A release in less than
+            // 0.3 s is rollover, so the last column applies, not the quick tap column.
+            shift.key(input: true)
+            shift.key(input: true)
+            precondition(shift.state == .on)
+        }
+        shift.release(at: release)
+        let expected: ShiftState = other_key ? .off : release < 0.3 ? rule.quick : rule.hold
+        precondition(shift.state == expected && !shift.held)
+    }
+}
+
+// Without a hold, an input ends a one-shot Shift but not Caps Lock. Globe changes nothing.
+var shift = shift_key(.on)
+shift.key(input: false)
+precondition(shift.state == .on)
+shift.key(input: true)
+precondition(shift.state == .off)
+shift.key(input: true)
+precondition(shift.state == .off)
+shift = shift_key(.locked)
+shift.key(input: true)
+shift.key(input: true)
+shift.release(at: 0)
+precondition(shift.state == .locked)
+// Return or Globe goes down during a hold, so the release turns Shift off.
+shift = shift_key(.off)
+shift.press(at: 0)
+shift.key(input: false)
+shift.release(at: 2)
+precondition(shift.state == .off)
+
+// A double tap measures from press to press, from every state, and keeps Caps Lock on release.
+for before in [ShiftState.off, .on, .locked] {
+    shift = shift_key(before)
+    shift.press(at: 0)
+    shift.release(at: 0.1)
+    shift.press(at: 0.29)
+    shift.key(input: true)
+    precondition(shift.state == .locked)
+    shift.release(at: 2)
+    precondition(shift.state == .locked)
+}
+shift = ShiftKey()
+shift.press(at: 0)
+shift.release(at: 0.1)
+shift.press(at: 0.3)
+shift.release(at: 0.35)
+precondition(shift.state == .off)
+// A long hold puts the next press outside the window, even soon after the release.
+shift = ShiftKey()
+shift.press(at: 0)
+shift.release(at: 1)
+shift.press(at: 1.1)
+shift.release(at: 1.15)
+precondition(shift.state == .off)
+// Another key between the taps resets the timer.
+shift = ShiftKey()
+shift.press(at: 0)
+shift.release(at: 0.1)
+shift.key(input: false)
+shift.press(at: 0.2)
+precondition(shift.state == .on)
+// Three quick taps lock and then unlock: a press from locked is never a double tap.
+shift = ShiftKey()
+for time in [0, 0.1, 0.2] {
+    shift.press(at: time)
+    shift.release(at: time + 0.05)
+}
+precondition(shift.state == .off)
+// While Shift is held, a second finger on Shift is no double tap and does not restart the hold.
+shift = ShiftKey()
+shift.press(at: 0)
+shift.press(at: 0.1)
+precondition(shift.state == .on && shift.held)
+shift.release(at: 2)
+precondition(shift.state == .on && !shift.held)

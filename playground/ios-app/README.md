@@ -36,8 +36,8 @@ zig build test --summary all
 
 On both platforms, this runs the Zig engine tests. On macOS, it also compiles
 [the Swift tests](test_ui/main.swift) with the layout code from [Keyboard.swift](ios/Keyboard.swift).
-The tests check key positions, gaps between rows, slide correction, field layouts and invalid sizes.
-They do not start UIKit or test keyboard presentation.
+The tests check key positions, gaps between rows, slide correction, field layouts, invalid sizes
+and Shift states. They do not start UIKit or test keyboard presentation.
 
 On Linux, `zig build` also produces both arm64 archives under `zig-out/lib/ios-device/` and
 `zig-out/lib/ios-sim/`, plus `zig-out/include/lex.h`. The `app` and `xcframework` steps only print
@@ -153,6 +153,15 @@ later appearances in the same field before changing apps.
 | Touch Q, slide to the center of W and lift. Then slide from M onto Delete. | The first gesture types only `w`. The second does not delete text. |
 | Touch A, then B. Lift B before A. | The text reads `ab` in the order the fingers landed. |
 | Hold Delete, then release it or dismiss the keyboard. | Deletion repeats only while the key remains active. |
+| Hold Shift, type `PV`, then release Shift. | The text reads `PV`. After the release, Shift is off. |
+| Tap Shift, then Space. Repeat with Return and Delete. | Each key acts and Shift is off. |
+| Hold Shift and tap `123`, then release Shift. Turn on Caps Lock, tap `123` and `ABC`. | While Shift is held, `123` does nothing. After the release, Shift is on. After `ABC`, Shift is off. |
+| Tap Shift three times quickly. | Caps Lock turns on, then off. |
+| Hold Shift with two fingers. Lift one, type `P`, then lift the other. | The text reads `P`. Shift stays on until the second finger lifts, then it is off. |
+| Touch Return, hold Shift, lift Return, then lift Shift. | A new line appears. After the release, Shift is off. |
+| Hold Shift, touch Return, slide off it and lift. Then lift Shift. | No new line appears. After the release, Shift is off. |
+| Tap Shift, touch Globe, slide off it and lift. | The keyboard does not change. Shift stays on. |
+| With VoiceOver on, activate Shift, then two letters. | Only the first letter is uppercase. |
 
 If the keyboard disappears or flashes, record the iOS version, app, field type and steps that
 triggered it. A screen recording can show a layout change. It cannot establish that the extension
@@ -169,6 +178,9 @@ extension links `liblex`. All Swift implementation for the extension lives in
 - `KeyboardView` reuses buttons across letters, numbers and symbols. It commits characters on
   release and preserves the order of overlapping touches. Shift, Delete and layout switches can
   act while held.
+- `ShiftKey` keeps the Shift state. Letters stay uppercase while Shift is held, and the release
+  sets the next state. The [Shift key specification](docs/shift-key-specification.md) gives the
+  rules. This code is outside the iOS compilation block so the macOS tests can check it.
 - `KeyboardLayout` uses the same rectangles to draw keys and select the nearest key. A small
   movement after landing keeps the original key selected. A deliberate slide can select another
   character or Space, but cannot activate Delete or Return. This code uses Core Graphics outside
