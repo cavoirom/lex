@@ -13,7 +13,7 @@ Run all commands from `playground/ios-app`, the directory that contains this REA
 
 | Task | Requirements |
 | --- | --- |
-| Test the engine or build the iOS libraries | Linux or macOS with Zig. The project specifies 0.15.2 as the minimum. The engine also builds with 0.16.0. |
+| Test the engine or build the iOS libraries | Linux or macOS with Zig 0.16.0. |
 | Test the Swift layout | macOS with `swiftc` and Core Graphics. No simulator or signing account is necessary. |
 | Build the app and extension | Apple silicon Mac, Xcode 27 with the iOS 27 SDK, and XcodeGen. The simulator library supports arm64 only. |
 | Install on an iPhone | An iPhone running iOS 27 or later, an Apple Account in Xcode, and Developer Mode on the phone. |
@@ -35,9 +35,10 @@ zig build test --summary all
 ```
 
 On both platforms, this runs the Zig engine tests. On macOS, it also compiles
-[the Swift tests](test_ui/main.swift) with the layout code from [Keyboard.swift](ios/Keyboard.swift).
-The tests check key positions, gaps between rows, slide correction, field layouts, invalid sizes
-and Shift states. They do not start UIKit or test keyboard presentation.
+[the Swift tests](test_ui/main.swift) with the UIKit-free code from
+[Keyboard.swift](ios/Keyboard.swift). The tests check key positions, gaps between rows, field
+layouts, invalid sizes, touch tracking, plane switches and Shift states. They do not start UIKit or
+test keyboard presentation.
 
 On Linux, `zig build` also produces both arm64 archives under `zig-out/lib/ios-device/` and
 `zig-out/lib/ios-sim/`, plus `zig-out/include/lex.h`. The `app` and `xcframework` steps only print
@@ -148,11 +149,14 @@ later appearances in the same field before changing apps.
 | Action | Expected result |
 | --- | --- |
 | Open and dismiss the keyboard repeatedly. Switch to another keyboard and back. | The keys appear together without a blank frame, a color flash or a jump in position. |
-| Switch between light and dark modes. Open Notes, a URL field and an email field. | The keys follow the field appearance. The bottom row adds `.` for URLs and `@` for email. |
+| Switch between light and dark modes. Open Notes, a URL field and an email field. | The keys follow the field appearance. The bottom row adds `.` for URLs and `@` for email. Return shows the field's label from the first frame until the keyboard closes. |
+| Switch to another app and back several times. | Lex stays. iOS does not replace it with the system keyboard. |
 | Tap just to either side of the midpoint between Q and W. | The left tap selects Q and the right tap selects W. |
-| Touch Q, slide to the center of W and lift. Then slide from M onto Delete. | The first gesture types only `w`. The second does not delete text. |
+| Touch Q, slide to the center of W and lift. Then slide from M onto Delete. | The text reads `qm`. Nothing is deleted. |
 | Touch A, then B. Lift B before A. | The text reads `ab` in the order the fingers landed. |
-| Hold Delete, then release it or dismiss the keyboard. | Deletion repeats only while the key remains active. |
+| Hold N, type `guy`, then lift N. | Each letter appears on touch down. The text reads `nguy`. |
+| Hold Delete, then release it, slide off it, touch another key or dismiss the keyboard. | Deletion repeats only while the key remains active. |
+| On `123` or `#+=`, type `1` and Delete, then Space. Repeat with `'` and Return. | `1` and Delete keep the plane. Space, `'` and Return switch to `ABC`. |
 | Hold Shift, type `PV`, then release Shift. | The text reads `PV`. After the release, Shift is off. |
 | Tap Shift, then Space. Repeat with Return and Delete. | Each key acts and Shift is off. |
 | Hold Shift and tap `123`, then release Shift. Turn on Caps Lock, tap `123` and `ABC`. | While Shift is held, `123` does nothing. After the release, Shift is on. After `ABC`, Shift is off. |
@@ -167,28 +171,37 @@ If the keyboard disappears or flashes, record the iOS version, app, field type a
 triggered it. A screen recording can show a layout change. It cannot establish that the extension
 process restarted.
 
+Known limit: after a system keyboard, such as the phone pad in Contacts, iOS shows a snapshot of
+the previous Lex keys for about 100 ms, so `.` and `@` can briefly appear or disappear.
+
 ## How the keyboard works
 
 [Lex.swift](ios/Lex.swift) creates the setup window through `SceneDelegate`. Only the keyboard
 extension links `liblex`. All Swift implementation for the extension lives in
 [Keyboard.swift](ios/Keyboard.swift).
 
-- `KeyboardViewController` reads the field settings in `viewIsAppearing`. It cancels active touches
-  and repeated deletion on dismissal or a document change.
-- `KeyboardView` reuses buttons across letters, numbers and symbols. It commits characters on
-  release and preserves the order of overlapping touches. Shift, Delete and layout switches can
-  act while held.
+- `KeyboardViewController` reads the field settings in `viewIsAppearing`, so the first frame shows
+  the field's keys. It cancels active touches and repeated deletion on dismissal or a change of
+  field or cursor. It ignores a Return reset from a closing field. It never reads
+  `documentIdentifier`, which crashes during host transitions. Its `deinit` removes the keyboard
+  view, which UIKit can otherwise keep alive.
+- `KeyboardView` reuses buttons across letters, numbers and symbols. Return and Globe act on
+  release inside their key. All other keys act on touch down, and Delete then repeats.
+- `KeyboardTouches` binds each finger to its original key. No finger waits for another. A slide
+  never changes the key, and a slide off cancels Return or Globe and stops the Delete repeat.
 - `ShiftKey` keeps the Shift state. Letters stay uppercase while Shift is held, and the release
   sets the next state. The [Shift key specification](docs/shift-key-specification.md) gives the
-  rules. This code is outside the iOS compilation block so the macOS tests can check it.
-- `KeyboardLayout` uses the same rectangles to draw keys and select the nearest key. A small
-  movement after landing keeps the original key selected. A deliberate slide can select another
-  character or Space, but cannot activate Delete or Return. This code uses Core Graphics outside
-  the iOS compilation block so the macOS tests exercise the same calculations.
+  rules.
+- `KeyboardLayout` uses the same rectangles to draw keys and select the nearest key. Slight drift
+  keeps a held Return, Globe or Delete active. `KeyPlane` returns to `ABC` after Space, `'` or
+  Return.
 - `LexEngine` calls the Zig engine through [lex.h](src/lex.h). The controller applies the engine's
   deletions and replacement text through `UITextDocumentProxy`. It checks the text before the
   cursor against the current word so an external edit can end composition. Ordinary callbacks
   from Lex's own edits do not reset the word.
+
+`KeyboardTouches`, `ShiftKey`, `KeyboardLayout` and `KeyPlane` sit outside the iOS compilation
+block, so the macOS tests check the same code.
 
 The playground builds a local [engine snapshot](src/lex.zig). Make engine changes in the
 [upstream source](../../src/lex.zig). [build.zig](build.zig) builds stripped `ReleaseSafe` archives
