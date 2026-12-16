@@ -117,6 +117,10 @@ final class KeyboardViewController: UIInputViewController {
     // switch, another textDidChange brings the new field. Hold that one change, so a closing
     // keyboard keeps its Return label. The next textDidChange always applies the host state.
     private var return_reset_held = false
+    // The field settings from the last textDidChange. Only textDidChange reads them: UIKit calls
+    // it while its XPC thread waits, so the host state cannot change during the read. A read in
+    // viewIsAppearing can race a host state change and crash in _controllerState.
+    private var host: (type: UIKeyboardType, return_key: UIReturnKeyType, shows_globe: Bool)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -143,15 +147,17 @@ final class KeyboardViewController: UIInputViewController {
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         self.end_input()
-        // The host settings arrive before viewWillAppear. Apply them before the keyboard
-        // reaches its final size, so the first visible frame already shows the field's keys.
-        // Never read documentIdentifier: it crashes during host transitions.
-        self.refresh_layout(shows_globe: self.needsInputModeSwitchKey)
+        // textDidChange brings the host settings before viewWillAppear. Apply them before the
+        // keyboard reaches its final size, so the first visible frame already shows the field's
+        // keys. Never read documentIdentifier: it crashes during host transitions.
+        self.refresh_layout()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         self.keyboard_view.isUserInteractionEnabled = true
+        // Apply a textDidChange that came during the slide-in.
+        self.refresh_layout(hold_return_reset: !self.return_reset_held)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -168,10 +174,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
-        guard self.keyboard_view.isUserInteractionEnabled, !self.handling_key else { return }
-        self.refresh_layout(
-            shows_globe: self.keyboard_view.shows_globe,
-            hold_return_reset: !self.return_reset_held)
+        guard !self.handling_key else { return }
+        let proxy = self.textDocumentProxy
+        self.host = (
+            proxy.keyboardType ?? .default, proxy.returnKeyType ?? .default,
+            self.needsInputModeSwitchKey
+        )
+        guard self.keyboard_view.isUserInteractionEnabled else { return }
+        self.refresh_layout(hold_return_reset: !self.return_reset_held)
     }
 
     private func end_input() {
@@ -179,12 +189,12 @@ final class KeyboardViewController: UIInputViewController {
         self.reset_composition()
     }
 
-    private func refresh_layout(shows_globe: Bool, hold_return_reset: Bool = false) {
-        let proxy = self.textDocumentProxy
+    private func refresh_layout(hold_return_reset: Bool = false) {
+        guard let host = self.host else { return }
         let applied = self.keyboard_view.configure(
-            type: proxy.keyboardType ?? .default,
-            return_key: proxy.returnKeyType ?? .default,
-            shows_globe: shows_globe,
+            type: host.type,
+            return_key: host.return_key,
+            shows_globe: host.shows_globe,
             hold_return_reset: hold_return_reset
         )
         self.return_reset_held = !applied
@@ -535,7 +545,7 @@ final class KeyboardView: UIView {
     // Nil until the controller applies the host settings. Keys drawn before then would show
     // defaults and change in front of the user, such as Return turning into the Go arrow.
     private var field: KeyboardLayout.Field?
-    private(set) var shows_globe = false
+    private var shows_globe = false
     private var return_key: UIReturnKeyType = .default
     private var shift = ShiftKey() {
         didSet {

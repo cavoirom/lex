@@ -180,11 +180,13 @@ the previous Lex keys for about 100 ms, so `.` and `@` can briefly appear or dis
 extension links `liblex`. All Swift implementation for the extension lives in
 [Keyboard.swift](ios/Keyboard.swift).
 
-- `KeyboardViewController` reads the field settings in `viewIsAppearing`, so the first frame shows
-  the field's keys. It cancels active touches and repeated deletion on dismissal or a change of
-  field or cursor. It ignores a Return reset from a closing field. It never reads
-  `documentIdentifier`, which crashes during host transitions. Its `deinit` removes the keyboard
-  view, which UIKit can otherwise keep alive.
+- `KeyboardViewController` reads the field settings only in `textDidChange`. UIKit calls it while
+  the host state is stable, and the first call comes before `viewWillAppear`. `viewIsAppearing`
+  draws the keys from those settings, so the first frame shows the field's keys. A read in
+  `viewIsAppearing` can crash during host transitions. It cancels active touches and repeated
+  deletion on dismissal or a change of field or cursor. It ignores a Return reset from a closing
+  field. It never reads `documentIdentifier`, which crashes during host transitions. Its `deinit`
+  removes the keyboard view, which UIKit can otherwise keep alive.
 - `KeyboardView` reuses buttons across letters, numbers and symbols. Return and Globe act on
   release inside their key. All other keys act on touch down, and Delete then repeats.
 - `KeyboardTouches` binds each finger to its original key. No finger waits for another. A slide
