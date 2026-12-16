@@ -112,6 +112,11 @@ final class KeyboardViewController: UIInputViewController {
 
     private let keyboard_view = KeyboardView()
     private var handling_key = false
+    // A field that loses focus first reports Return .default with the previous keyboard
+    // type. On a close, viewWillDisappear follows and the keyboard slides out. On a field
+    // switch, another textDidChange brings the new field. Hold that one change, so a closing
+    // keyboard keeps its Return label. The next textDidChange always applies the host state.
+    private var return_reset_held = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -138,18 +143,20 @@ final class KeyboardViewController: UIInputViewController {
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         self.end_input()
+        // The host settings arrive before viewWillAppear. Apply them before the keyboard
+        // reaches its final size, so the first visible frame already shows the field's keys.
+        // Never read documentIdentifier: it crashes during host transitions.
+        self.refresh_layout(shows_globe: self.needsInputModeSwitchKey)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // The host can still be disconnected in viewIsAppearing. Keep the previous layout
-        // until presentation completes, then query the globe requirement once.
-        self.refresh_layout(shows_globe: self.needsInputModeSwitchKey)
         self.keyboard_view.isUserInteractionEnabled = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         self.keyboard_view.isUserInteractionEnabled = false
+        self.return_reset_held = false
         self.end_input()
         super.viewWillDisappear(animated)
     }
@@ -162,7 +169,9 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         guard self.keyboard_view.isUserInteractionEnabled, !self.handling_key else { return }
-        self.refresh_layout(shows_globe: self.keyboard_view.shows_globe)
+        self.refresh_layout(
+            shows_globe: self.keyboard_view.shows_globe,
+            hold_return_reset: !self.return_reset_held)
     }
 
     private func end_input() {
@@ -170,13 +179,15 @@ final class KeyboardViewController: UIInputViewController {
         self.reset_composition()
     }
 
-    private func refresh_layout(shows_globe: Bool) {
+    private func refresh_layout(shows_globe: Bool, hold_return_reset: Bool = false) {
         let proxy = self.textDocumentProxy
-        self.keyboard_view.configure(
+        let applied = self.keyboard_view.configure(
             type: proxy.keyboardType ?? .default,
             return_key: proxy.returnKeyType ?? .default,
-            shows_globe: shows_globe
+            shows_globe: shows_globe,
+            hold_return_reset: hold_return_reset
         )
+        self.return_reset_held = !applied
     }
 
     // MARK: Reconciliation
@@ -521,7 +532,9 @@ final class KeyboardView: UIView {
     private var layout: KeyboardLayout?
     private var display_scale: CGFloat = 0
     private var plane: KeyPlane = .letters
-    private var field: KeyboardLayout.Field = .text
+    // Nil until the controller applies the host settings. Keys drawn before then would show
+    // defaults and change in front of the user, such as Return turning into the Go arrow.
+    private var field: KeyboardLayout.Field?
     private(set) var shows_globe = false
     private var return_key: UIReturnKeyType = .default
     private var shift = ShiftKey() {
@@ -558,7 +571,12 @@ final class KeyboardView: UIView {
 
     // Inherit the controller's style. After resume, keyboardAppearance can report light
     // while the system keyboard background stays dark.
-    func configure(type: UIKeyboardType, return_key: UIReturnKeyType, shows_globe: Bool) {
+    // With `hold_return_reset`, a change that only resets Return to .default is not drawn.
+    // Returns false when it holds back that change.
+    func configure(
+        type: UIKeyboardType, return_key: UIReturnKeyType, shows_globe: Bool,
+        hold_return_reset: Bool
+    ) -> Bool {
         let field: KeyboardLayout.Field
         switch type {
         case .URL, .webSearch: field = .web
@@ -570,9 +588,13 @@ final class KeyboardView: UIView {
             self.field = field
             self.return_key = return_key
             self.update_layout(force: true)
-        } else {
-            self.update_return_key(return_key)
+            return true
         }
+        if hold_return_reset, return_key == .default, self.return_key != .default {
+            return false
+        }
+        self.update_return_key(return_key)
+        return true
     }
 
     private func update_return_key(_ return_key: UIReturnKeyType) {
@@ -591,6 +613,7 @@ final class KeyboardView: UIView {
     }
 
     private func update_layout(force: Bool) {
+        guard let field = self.field else { return }
         let bounds = self.bounds.inset(by: self.safeAreaInsets)
         let scale = self.traitCollection.displayScale
         guard force || self.layout?.bounds != bounds || self.display_scale != scale else { return }
@@ -598,7 +621,7 @@ final class KeyboardView: UIView {
         let needs_content = force || self.layout == nil
         self.display_scale = scale
         self.layout = KeyboardLayout(
-            bounds: bounds, plane: self.plane, field: self.field,
+            bounds: bounds, plane: self.plane, field: field,
             shows_globe: self.shows_globe, scale: scale
         )
         // A host can briefly supply an unusable frame. Keep the last paint
