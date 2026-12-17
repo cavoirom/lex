@@ -375,6 +375,14 @@ private final class KeyButton: UIControl {
     // Shift, Delete and Return are 5% smaller than the globe.
     private static let key_symbol_config = UIImage.SymbolConfiguration(
         pointSize: 19, weight: .regular)
+    // Fitted to the "A" on the iOS Space key: SF Pro Compressed, gray 204 on a white key.
+    // The dark color is an estimate.
+    private static let indicator_font = UIFont.systemFont(
+        ofSize: 13.5, weight: .regular, width: .compressed)
+    private static let indicator_color = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.3) : UIColor(white: 0, alpha: 0.2)
+    }
 
     private static func cased_font(_ size: CGFloat) -> UIFont {
         let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.addingAttributes([
@@ -401,9 +409,20 @@ private final class KeyButton: UIControl {
     // A reused key can switch between text, a symbol and a blank Space.
     private var label: UILabel?
     private var image_view: UIImageView?
+    // Only Space creates it, so most keys never allocate it.
+    private var indicator: UILabel?
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let scale = max(self.traitCollection.displayScale, 1)
+        if let indicator = self.indicator {
+            // Text right edge 4.77 pt and baseline 6 pt inside the key, as the iOS "A".
+            let x = self.bounds.maxX - 4.77 - indicator.bounds.width
+            let y = self.bounds.maxY - 6 - indicator.font.ascender
+            indicator.frame.origin = CGPoint(
+                x: (x * scale).rounded() / scale, y: (y * scale).rounded() / scale)
+        }
+
         let view: UIView
         if let label = self.label, !label.isHidden {
             label.frame.size = CGSize(
@@ -416,7 +435,6 @@ private final class KeyButton: UIControl {
             return
         }
 
-        let scale = max(self.traitCollection.displayScale, 1)
         let x = self.bounds.midX - view.bounds.width / 2
         let y = self.bounds.midY - view.bounds.height / 2 - self.raise
         view.frame.origin = CGPoint(
@@ -482,6 +500,7 @@ private final class KeyButton: UIControl {
     }
 
     func render(_ key: KeyboardLayout.Key, shift: ShiftState, return_key: UIReturnKeyType) {
+        self.indicator?.isHidden = key.action != .space
         switch key.action {
         case .character(let text) where text.first?.isLetter == true:
             if shift == .off {
@@ -514,6 +533,16 @@ private final class KeyButton: UIControl {
             self.raise = 0
             self.label?.isHidden = true
             self.image_view?.isHidden = true
+            if self.indicator == nil {
+                let indicator = UILabel()
+                indicator.text = "LEX"
+                indicator.font = Self.indicator_font
+                indicator.textColor = Self.indicator_color
+                indicator.sizeToFit()
+                self.addSubview(indicator)
+                self.indicator = indicator
+                self.setNeedsLayout()
+            }
             self.accessibilityLabel = "space"
         case .enter:
             // Measured on the "go" arrow; the other Return symbols are assumed to match.
