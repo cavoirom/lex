@@ -626,22 +626,67 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
        NSApp.terminate(nil) 
     }
 
+    private func focused_element(in root: AXUIElement) -> AXUIElement? {
+        var focused_element_value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            root,
+            kAXFocusedUIElementAttribute as CFString,
+            &focused_element_value
+        ) == .success, let focused_element_value,
+                CFGetTypeID(focused_element_value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (focused_element_value as! AXUIElement)
+    }
+
+    private func text_range(_ value: AXValue) -> CFRange? {
+        var range = CFRange()
+        guard AXValueGetType(value) == .cfRange,
+                AXValueGetValue(value, .cfRange, &range),
+                range.location >= 0, range.length >= 0 else {
+            return nil
+        }
+        return range
+    }
+
+    func handle_backspace() {
+        guard !self.engine.buffer_empty() else { return }
+        guard let element = self.focused_element(in: system_wide_accessibility_element) else {
+            self.engine.reset()
+            return
+        }
+
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &value
+        )
+        if result == .attributeUnsupported || result == .notImplemented {
+            self.engine.backspace()
+            return
+        }
+        guard result == .success, let value, CFGetTypeID(value) == AXValueGetTypeID(),
+                let range = self.text_range(value as! AXValue) else {
+            self.engine.reset()
+            return
+        }
+
+        // Backspace deletes a selected completion before it deletes any typed text.
+        if range.length == 0 {
+            self.engine.backspace()
+        }
+    }
+
     private func select_previous_characters(
         _ character_count: Int,
         in accessibility_application: AXUIElement
     ) -> Bool {
         precondition(character_count > 0)
 
-        var focused_element_value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            accessibility_application,
-            kAXFocusedUIElementAttribute as CFString,
-            &focused_element_value
-        ) == .success, let focused_element_value,
-                CFGetTypeID(focused_element_value) == AXUIElementGetTypeID() else {
+        guard let focused_element = self.focused_element(in: accessibility_application) else {
             return false
         }
-        let focused_element = focused_element_value as! AXUIElement
 
         // Text controls expose the caret as a character range. Select the characters before it.
         var selected_range_value: CFTypeRef?
@@ -651,13 +696,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             &selected_range_value
         ) == .success, let selected_range_value,
                 CFGetTypeID(selected_range_value) == AXValueGetTypeID() {
-            let selected_range_ax_value = selected_range_value as! AXValue
-            guard AXValueGetType(selected_range_ax_value) == .cfRange else {
-                return false
-            }
-
-            var selected_range = CFRange()
-            guard AXValueGetValue(selected_range_ax_value, .cfRange, &selected_range),
+            guard let selected_range = self.text_range(selected_range_value as! AXValue),
                     selected_range.length == 0,
                     selected_range.location >= character_count else {
                 return false
@@ -1003,10 +1042,7 @@ private func event_tap_callback(
                     return Unmanaged.passUnretained(event)
 
                 case Int64(kVK_Delete):
-                    // User input backspace.
-                    // Call backspace action to keep buffer in sync with real input.
-                    app_delegate.engine.backspace()
-                    // Passthrough backspace.
+                    app_delegate.handle_backspace()
                     return Unmanaged.passUnretained(event)
 
                 default:
