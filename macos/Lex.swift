@@ -643,38 +643,81 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let focused_element = focused_element_value as! AXUIElement
 
+        // Text controls expose the caret as a character range. Select the characters before it.
         var selected_range_value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        if AXUIElementCopyAttributeValue(
             focused_element,
             kAXSelectedTextRangeAttribute as CFString,
             &selected_range_value
         ) == .success, let selected_range_value,
-                CFGetTypeID(selected_range_value) == AXValueGetTypeID() else {
-            return false
-        }
-        let selected_range_ax_value = selected_range_value as! AXValue
-        guard AXValueGetType(selected_range_ax_value) == .cfRange else {
-            return false
+                CFGetTypeID(selected_range_value) == AXValueGetTypeID() {
+            let selected_range_ax_value = selected_range_value as! AXValue
+            guard AXValueGetType(selected_range_ax_value) == .cfRange else {
+                return false
+            }
+
+            var selected_range = CFRange()
+            guard AXValueGetValue(selected_range_ax_value, .cfRange, &selected_range),
+                    selected_range.length == 0,
+                    selected_range.location >= character_count else {
+                return false
+            }
+
+            var replacement_range = CFRange(
+                location: selected_range.location - character_count,
+                length: character_count
+            )
+            guard let replacement_range_value = AXValueCreate(.cfRange, &replacement_range) else {
+                return false
+            }
+            return AXUIElementSetAttributeValue(
+                focused_element,
+                kAXSelectedTextRangeAttribute as CFString,
+                replacement_range_value
+            ) == .success
         }
 
-        var selected_range = CFRange()
-        guard AXValueGetValue(selected_range_ax_value, .cfRange, &selected_range),
-                selected_range.length == 0,
-                selected_range.location >= character_count else {
+        // WebKit gives no character range for an editable element inside an ARIA button, e.g. the
+        // "Rename sheet" input of Google Sheets. Its text markers address the page selection on
+        // any element: step back from the caret marker, then select up to the caret.
+        var selected_marker_range_value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            focused_element,
+            "AXSelectedTextMarkerRange" as CFString,
+            &selected_marker_range_value
+        ) == .success, let selected_marker_range_value,
+                CFGetTypeID(selected_marker_range_value) == AXTextMarkerRangeGetTypeID() else {
             return false
         }
-
-        var replacement_range = CFRange(
-            location: selected_range.location - character_count,
-            length: character_count
+        let caret = AXTextMarkerRangeCopyEndMarker(
+            selected_marker_range_value as! AXTextMarkerRange
         )
-        guard let replacement_range_value = AXValueCreate(.cfRange, &replacement_range) else {
+
+        var start_marker_value: CFTypeRef = caret
+        for _ in 0..<character_count {
+            var previous_marker_value: CFTypeRef?
+            guard AXUIElementCopyParameterizedAttributeValue(
+                focused_element,
+                "AXPreviousTextMarkerForTextMarker" as CFString,
+                start_marker_value,
+                &previous_marker_value
+            ) == .success, let previous_marker_value else {
+                return false
+            }
+            start_marker_value = previous_marker_value
+        }
+        guard CFGetTypeID(start_marker_value) == AXTextMarkerGetTypeID() else {
             return false
         }
+
         return AXUIElementSetAttributeValue(
             focused_element,
-            kAXSelectedTextRangeAttribute as CFString,
-            replacement_range_value
+            "AXSelectedTextMarkerRange" as CFString,
+            AXTextMarkerRangeCreate(
+                kCFAllocatorDefault,
+                start_marker_value as! AXTextMarker,
+                caret
+            )
         ) == .success
     }
 

@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Support Ladybird browser.
 
+### Fixed
+
+- Could not type Vietnamese in _rename Sheet_ input in Safari.
+
 ## 0.2.3
 
 ### Changed
