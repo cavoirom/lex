@@ -688,7 +688,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
 
-        // Text controls expose the caret as a character range. Select the characters before it.
+        // A caret is a selection of length zero.
         var selected_range_value: CFTypeRef?
         if AXUIElementCopyAttributeValue(
             focused_element,
@@ -696,23 +696,53 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             &selected_range_value
         ) == .success, let selected_range_value,
                 CFGetTypeID(selected_range_value) == AXValueGetTypeID() {
-            guard let selected_range = self.text_range(selected_range_value as! AXValue),
-                    selected_range.length == 0,
-                    selected_range.location >= character_count else {
+            guard var selection = self.text_range(selected_range_value as! AXValue),
+                    selection.location >= character_count else {
                 return false
             }
 
-            var replacement_range = CFRange(
-                location: selected_range.location - character_count,
-                length: character_count
-            )
-            guard let replacement_range_value = AXValueCreate(.cfRange, &replacement_range) else {
-                return false
+            // Safari's address bar and comboboxes select the suggested suffix.
+            if selection.length > 0 {
+                let names = ["AXRole", "AXIdentifier", "AXNumberOfCharacters"]
+                var values: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(
+                    focused_element,
+                    names as CFArray,
+                    [],
+                    &values
+                ) == .success, let values = values as? [AnyObject], values.count == names.count,
+                        values[0] as? String == "AXComboBox" ||
+                        values[1] as? String == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",
+                        let length = values[2] as? Int, length >= selection.location else {
+                    return false
+                }
+
+                // WebKit can expose a final newline after the visible text. Leave it unselected.
+                let remaining = length - selection.location - selection.length
+                guard (0...1).contains(remaining) else { return false }
+                if remaining == 1 {
+                    var range = CFRange(location: length - 1, length: 1)
+                    guard let parameter = AXValueCreate(.cfRange, &range) else { return false }
+                    var value: CFTypeRef?
+                    guard AXUIElementCopyParameterizedAttributeValue(
+                        focused_element,
+                        "AXStringForRange" as CFString,
+                        parameter,
+                        &value
+                    ) == .success, value as? String == "\n" else {
+                        return false
+                    }
+                }
             }
+
+            // Extend the selection to the left without moving its end.
+            selection.location -= character_count
+            selection.length += character_count
+            guard let replacement = AXValueCreate(.cfRange, &selection) else { return false }
             return AXUIElementSetAttributeValue(
                 focused_element,
                 kAXSelectedTextRangeAttribute as CFString,
-                replacement_range_value
+                replacement
             ) == .success
         }
 

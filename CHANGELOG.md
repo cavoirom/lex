@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Could not type Vietnamese in _rename Sheet_ input in Safari.
 - Buffer desync when press backspace on Safari address bar with autocompletion available.
+- Could not type Vietnamese in Safari when the input has inline completion.
 
 ## 0.2.3
 
