@@ -1,10 +1,12 @@
 import CoreGraphics
+import Foundation
 
-// The macOS tests use the same geometry and touch handling without UIKit or liblex.
+// The macOS tests use the same geometry, touch and text handling without UIKit.
 #if os(iOS)
 import CoreText
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+#endif
 
 // Lex iOS keyboard extension.
 //
@@ -46,6 +48,17 @@ private final class LexEngine {
 
     func reset() {
         lex_init(self.state)
+    }
+
+    // Continue an existing word. Returns false and keeps the state when the engine rejects it.
+    func restore(_ word: String) -> Bool {
+        return Array(word.utf16).withUnsafeBufferPointer { units in
+            guard let base = units.baseAddress, let count = UInt8(exactly: units.count),
+                lex_is_valid_word(base, count)
+            else { return false }
+            lex_init_utf16_string(self.state, base, count)
+            return true
+        }
     }
 
     func add(_ unicode_scalar: Unicode.Scalar) {
@@ -101,15 +114,9 @@ private final class LexEngine {
 
 // MARK: - Keyboard view controller (principal class)
 
+#if os(iOS)
 final class KeyboardViewController: UIInputViewController {
-    private let engine = LexEngine()
-
-    // The text we believe sits immediately before the cursor (the engine's
-    // currently composed word). Used as a guardrail to detect external changes
-    // (cursor moves, host edits): if the document no longer ends with this, the
-    // world changed under us and we start a fresh composition.
-    private var owned_suffix: String = ""
-
+    private let input = KeyboardInput()
     private let keyboard_view = KeyboardView()
     private var handling_key = false
     // A field that loses focus first reports Return .default with the previous keyboard
@@ -124,11 +131,6 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-
-        // The owned suffix only ever holds the engine's current composition, so
-        // reserve once up front and clear it in place (keeping capacity) on every
-        // reset to avoid reallocating the backing storage during typing.
-        self.owned_suffix.reserveCapacity(Int(lex_replacement_buffer_length))
 
         // Keep UIKit's keyboard height to avoid a resize during presentation.
         self.keyboard_view.emit = { [weak self] action in
@@ -146,7 +148,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
-        self.end_input()
+        self.keyboard_view.cancel_tracking()
+        self.input.begin_input()
         // textDidChange brings the host settings before viewWillAppear. Apply them before the
         // keyboard reaches its final size, so the first visible frame already shows the field's
         // keys. Never read documentIdentifier: it crashes during host transitions.
@@ -186,7 +189,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func end_input() {
         self.keyboard_view.cancel_tracking()
-        self.reset_composition()
+        self.input.end_input()
     }
 
     private func refresh_layout(hold_return_reset: Bool = false) {
@@ -200,11 +203,101 @@ final class KeyboardViewController: UIInputViewController {
         self.return_reset_held = !applied
     }
 
-    // MARK: Reconciliation
+    private func handle_action(_ action: KeyAction) {
+        // Ignore change callbacks during Lex's own delete/insert sequence.
+        self.handling_key = true
+        defer { self.handling_key = false }
+        let text: String
+        switch action {
+        case .character(let character): text = character
+        case .space: text = " "
+        case .enter: text = "\n"
+        case .backspace:
+            self.input.handle_backspace(in: self.textDocumentProxy)
+            return
+        case .next_keyboard:
+            self.advanceToNextInputMode()
+            return
+        case .shift, .plane:
+            return
+        }
+        self.input.handle_character(
+            text, in: self.textDocumentProxy, at: ProcessInfo.processInfo.systemUptime
+        )
+    }
+}
+#endif
+
+// MARK: - Reconciliation
+
+// A word of this many UTF-16 units leaves the engine no room for the next key.
+private let context_limit = Int(lex_replacement_buffer_length)
+
+private func context_tail(_ before: String) -> String {
+    return String(decoding: before.utf16.suffix(context_limit), as: UTF16.self)
+}
+
+// Find the whole word that ends at the cursor. The engine decides whether it can continue the
+// word, so digits and combining marks stay in the candidate. Never retry a shorter suffix.
+func restore_candidate(before: String?, after: @autoclosure () -> String?) -> String? {
+    guard let before else { return nil }
+    let scalars = context_tail(before).unicodeScalars
+    let separator = scalars.lastIndex {
+        $0.properties.isWhitespace || CharacterSet.punctuationCharacters.contains($0)
+    }
+    let start = separator.map { scalars.index(after: $0) } ?? scalars.startIndex
+    let word = String(scalars[start...])
+    guard !word.isEmpty, word.utf16.count < context_limit else { return nil }
+    // The set includes combining marks. Missing text after the cursor counts as the word end.
+    if let next = after()?.unicodeScalars.first, CharacterSet.alphanumerics.contains(next) {
+        return nil
+    }
+    return word
+}
+
+#if os(iOS)
+@MainActor
+#endif
+final class KeyboardInput {
+    private let engine = LexEngine()
+
+    // The text we believe sits immediately before the cursor (the engine's
+    // currently composed word). Used as a guardrail to detect external changes
+    // (cursor moves, host edits): if the document no longer ends with this, the
+    // world changed under us and we start a fresh composition.
+    private var owned_suffix: String = ""
+
+    // Restoring a word trusts text that Lex only read. The values below prevent it while that
+    // text can be stale. They never delay a key or change an active composition.
+    private var restoration_blocked = false
+    private var restore_after = -Double.infinity
+    private var last_letter = -Double.infinity
+    // The text before the last Backspace. The next key checks that the host removed something.
+    private var tail_before_deletion: String?
+
+    init() {
+        // The owned suffix only ever holds the engine's current composition, so
+        // reserve once up front and clear it in place (keeping capacity) on every
+        // reset to avoid reallocating the backing storage during typing.
+        self.owned_suffix.reserveCapacity(context_limit)
+    }
+
+    func begin_input() {
+        self.end_input()
+        self.restoration_blocked = false
+        self.tail_before_deletion = nil
+    }
+
+    // The host changed the text or the cursor. If this ends a word, the context can still miss
+    // the last letters for a moment. The 0.5 s limit is a heuristic, not an iOS guarantee.
+    func end_input() {
+        if !self.engine.buffer_empty() { self.restore_after = self.last_letter + 0.5 }
+        self.reset_composition()
+    }
 
     // Drop the current composition: clear the engine and the owned-suffix model.
-    // The string is emptied in place so the capacity reserved in viewDidLoad
-    // survives across resets.
+    // The string is emptied in place so the capacity reserved in init survives
+    // across resets.
     private func reset_composition() {
         self.engine.reset()
         self.owned_suffix.removeAll(keepingCapacity: true)
@@ -212,18 +305,27 @@ final class KeyboardViewController: UIInputViewController {
 
     // A host can clear the field or move the cursor without notifying the keyboard.
     // Check the suffix at the next key, after any edits from the previous key have settled.
-    private func reconcile_external_change(_ proxy: UITextDocumentProxy) {
-        guard !self.owned_suffix.isEmpty else {
-            return
+    // Returns false when this ends the composition.
+    @discardableResult
+    private func reconcile_external_change(_ before: String?) -> Bool {
+        guard !self.owned_suffix.isEmpty, before?.hasSuffix(self.owned_suffix) != true else {
+            return true
         }
-        let before = proxy.documentContextBeforeInput ?? ""
-        if !before.hasSuffix(self.owned_suffix) {
-            self.reset_composition()
-        }
+        self.end_input()
+        return false
     }
 
-    private func handle_character(_ text: String) {
-        let proxy = self.textDocumentProxy
+    // A host can keep deleted text in the context, and a second read cannot detect it. Check at
+    // the next key, because some hosts update the context late.
+    private func check_last_deletion(_ before: String?) {
+        guard let tail = self.tail_before_deletion else { return }
+        self.tail_before_deletion = nil
+        if let before, context_tail(before) == tail { self.restoration_blocked = true }
+    }
+
+    func handle_character(_ text: String, in proxy: UITextDocumentProxy, at time: Double) {
+        let before = proxy.documentContextBeforeInput
+        self.check_last_deletion(before)
 
         // Only ASCII letters flow through the engine. Everything else (digits,
         // symbols) is inserted verbatim and ends the current composition.
@@ -241,7 +343,15 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
-        self.reconcile_external_change(proxy)
+        // Continue a committed word. This changes no text. The key then takes the normal path.
+        if self.reconcile_external_change(before), self.engine.buffer_empty(),
+            !self.restoration_blocked, time >= self.restore_after,
+            proxy.selectedText?.isEmpty != false,
+            let word = restore_candidate(before: before, after: proxy.documentContextAfterInput),
+            self.engine.restore(word) {
+            self.owned_suffix += word
+        }
+        self.last_letter = time
         if self.engine.buffer_full() {
             self.reset_composition()
         }
@@ -305,48 +415,31 @@ final class KeyboardViewController: UIInputViewController {
         return true
     }
 
-    private func handle_backspace() {
-        let proxy = self.textDocumentProxy
-        self.reconcile_external_change(proxy)
+    func handle_backspace(in proxy: UITextDocumentProxy) {
+        let before = proxy.documentContextBeforeInput
+        self.check_last_deletion(before)
+        if proxy.selectedText?.isEmpty == false {
+            // After this deletion, iOS can report stale text until the keyboard appears again.
+            self.restoration_blocked = true
+            self.reset_composition()
+            proxy.deleteBackward()
+            return
+        }
+
+        self.reconcile_external_change(before)
         self.engine.backspace()
         proxy.deleteBackward()
         if !self.owned_suffix.isEmpty {
             self.owned_suffix.removeLast()
         }
-    }
-
-    private func handle_space() {
-        self.reset_composition()
-        self.textDocumentProxy.insertText(" ")
-    }
-
-    private func handle_return() {
-        self.reset_composition()
-        self.textDocumentProxy.insertText("\n")
-    }
-
-    private func handle_action(_ action: KeyAction) {
-        // Ignore change callbacks during Lex's own delete/insert sequence.
-        self.handling_key = true
-        defer { self.handling_key = false }
-        switch action {
-        case .character(let text):
-            self.handle_character(text)
-        case .backspace:
-            self.handle_backspace()
-        case .space:
-            self.handle_space()
-        case .enter:
-            self.handle_return()
-        case .next_keyboard:
-            self.advanceToNextInputMode()
-        case .shift, .plane:
-            // UI-only state, handled inside KeyboardView.
-            break
+        // Blank lines can look the same before and after a deletion, so skip line breaks.
+        if let before, let last = before.last, !last.isNewline {
+            self.tail_before_deletion = context_tail(before)
         }
     }
 }
 
+#if os(iOS)
 // MARK: - Keyboard view and touch handling
 
 // A plain control, not a UIButton: with Show Borders on, iOS underlines every UIButton title,

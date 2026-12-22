@@ -19,6 +19,20 @@ extern const size_t lex_state_alignment;
 // bytes and aligned to `lex_state_alignment`.
 void lex_init(void *state);
 
+// Check if a word as UTF-16 code units is valid for `lex_init_utf16_string`.
+bool lex_is_valid_word(
+    const uint16_t *utf16_string,
+    uint8_t utf16_string_length);
+
+// Initialize a state buffer with an existing word as UTF-16 code units.
+// The caller must pass only a word that `lex_is_valid_word` accepts.
+// The buffer must be at least `lex_state_size` bytes and aligned to
+// `lex_state_alignment`.
+void lex_init_utf16_string(
+    void *state,
+    const uint16_t *utf16_string,
+    uint8_t utf16_string_length);
+
 // Feed one ASCII alphabetic character (a-zA-Z) into the engine.
 void lex_add(void *state, uint8_t c);
 

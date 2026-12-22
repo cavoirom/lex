@@ -75,7 +75,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_lib_tests = b.addRunArtifact(lib_tests);
-    const test_step = b.step("test", "Run engine tests and, on macOS, keyboard layout tests");
+    const test_step = b.step("test", "Run engine tests and, on macOS, keyboard tests");
     test_step.dependOn(&run_lib_tests.step);
 
     const xcframework_step = b.step("xcframework", "Build liblex.xcframework (macOS only)");
@@ -94,13 +94,25 @@ pub fn build(b: *std.Build) void {
 
     // --- macOS-only pipeline ---
 
-    const layout_tests = b.addSystemCommand(&.{"swiftc"});
-    layout_tests.addFileArg(b.path("ios/Keyboard.swift"));
-    layout_tests.addFileArg(b.path("test_ui/main.swift"));
-    layout_tests.addArg("-o");
-    const run_layout_tests = std.Build.Step.Run.create(b, "test keyboard layout");
-    run_layout_tests.addFileArg(layout_tests.addOutputFileArg("keyboard-layout-tests"));
-    test_step.dependOn(&run_layout_tests.step);
+    // Link the host object directly. The Swift tests need no iOS archive or simulator.
+    const engine = b.addObject(.{
+        .name = "lex",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/lex.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+            .strip = true,
+        }),
+    });
+    const keyboard_tests = b.addSystemCommand(&.{ "swiftc", "-import-objc-header" });
+    keyboard_tests.addFileArg(b.path("src/lex.h"));
+    keyboard_tests.addFileArg(engine.getEmittedBin());
+    keyboard_tests.addFileArg(b.path("ios/Keyboard.swift"));
+    keyboard_tests.addFileArg(b.path("test_ui/main.swift"));
+    keyboard_tests.addArg("-o");
+    const run_keyboard_tests = std.Build.Step.Run.create(b, "test keyboard");
+    run_keyboard_tests.addFileArg(keyboard_tests.addOutputFileArg("keyboard-tests"));
+    test_step.dependOn(&run_keyboard_tests.step);
 
     // Re-pack each archive with the system `ar` (Apple's linker rejects
     // non-8-byte-aligned archive members produced by Zig), then assemble the

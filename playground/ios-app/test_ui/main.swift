@@ -1,5 +1,214 @@
 import CoreGraphics
 
+// Bound the scan in UTF-16 units. Only Zig can reject the contents of a candidate.
+precondition(restore_candidate(before: nil, after: nil) == nil)
+precondition(restore_candidate(before: "", after: " ") == nil)
+for separator in [" ", "\n", "\t", ".", "@", "/", "…"] {
+    precondition(restore_candidate(before: "tiêng" + separator, after: nil) == nil)
+    precondition(restore_candidate(before: "x" + separator + "hòa", after: separator) == "hòa")
+}
+for next in ["ng", "đ", "1", "\u{301}", "\u{903}", "\u{20dd}"] {
+    precondition(restore_candidate(before: "tiê", after: next) == nil)
+}
+for word in ["to", "t2o", "tie\u{302}ng", "😀to", String(repeating: "b", count: 14) + "ê"] {
+    let candidate = restore_candidate(before: word, after: "")
+    precondition(candidate?.utf16.elementsEqual(word.utf16) == true)
+}
+for prefix in ["", "x ", String(repeating: "b", count: 100_000)] {
+    let full = prefix + String(repeating: "b", count: 14) + "to"
+    precondition(restore_candidate(before: full, after: nil) == nil)
+}
+precondition(restore_candidate(before: "😀" + String(repeating: "b", count: 14), after: nil) == nil)
+
+// Stand in for UIKit only. The extension and this test use the same input path and Zig engine.
+final class UITextDocumentProxy {
+    let input = KeyboardInput()
+    var left: String
+    var right: String
+    var selectedText: String?
+    var reported_left: String?
+    var reported_after_delete: String?
+    var documentContextBeforeInput: String? { self.reported_left ?? self.left }
+    var documentContextAfterInput: String? { self.right.isEmpty ? nil : self.right }
+    var deletes = 0
+    var inserts = 0
+
+    init(_ left: String = "", _ right: String = "") {
+        self.left = left
+        self.right = right
+    }
+
+    func insertText(_ text: String) {
+        self.inserts += 1
+        self.selectedText = nil
+        self.left += text
+    }
+
+    func deleteBackward() {
+        self.deletes += 1
+        self.reported_left = self.reported_after_delete
+        if self.selectedText?.isEmpty == false {
+            self.selectedText = nil
+        } else if !self.left.isEmpty {
+            self.left.removeLast()
+        }
+    }
+
+    func type(_ keys: String, at time: Double = 0) {
+        for key in keys { self.input.handle_character(String(key), in: self, at: time) }
+    }
+
+    func backspace() {
+        let count = self.deletes
+        let inserts = self.inserts
+        self.input.handle_backspace(in: self)
+        precondition(self.deletes == count + 1 && self.inserts == inserts)
+    }
+}
+
+let ordinary = UITextDocumentProxy()
+ordinary.type("Tieengs Vieetj")
+precondition(ordinary.left == "Tiếng Việt")
+let literal = UITextDocumentProxy()
+literal.type("aaas")
+precondition(literal.left == "aas")
+
+// A separator resets the engine. Its immediate deletion must not start the callback timeout.
+for (keys, tone, expected) in [("tieeng ", "s", "tiếng"), ("Vieet\n", "j", "Việt")] {
+    let proxy = UITextDocumentProxy()
+    proxy.type(keys)
+    proxy.input.end_input()
+    if keys.last == "\n" { proxy.reported_left = "t\n" }
+    proxy.backspace()
+    proxy.type(tone, at: 0.01)
+    precondition(proxy.left == expected)
+}
+
+let filler = String(repeating: "b", count: 13)
+let committed: [(before: String, after: String, key: String, expected: String, deletes: Int)] = [
+    ("hòa", " bình", "s", "hóa", 2), ("to", "", "o", "tô", 1),
+    ("https://to", ".vn", "o", "https://tô", 1), ("a@to", "", "o", "a@tô", 1),
+    ("\(filler)to", "", "o", "\(filler)tô", 1), ("\(filler)bto", "", "o", "\(filler)btoo", 0),
+    ("tiê", "ng", "s", "tiês", 0), ("test", "", "s", "tests", 0), ("aa", "", "a", "aaa", 0),
+    ("tiêng ", "", "s", "tiêng s", 0), ("1to", "", "o", "1too", 0),
+    ("e\u{302}to", "", "o", "e\u{302}too", 0), ("to", "", ".", "to.", 0),
+]
+for (before, after, key, expected, deletes) in committed {
+    let proxy = UITextDocumentProxy(before, after)
+    proxy.type(key)
+    precondition(proxy.left.utf16.elementsEqual(expected.utf16) && proxy.right == after)
+    precondition(proxy.inserts == 1 && proxy.deletes == deletes)
+}
+
+// Selected inline completions replace only the selection, even with a matching active suffix.
+for active in [false, true] {
+    let proxy = UITextDocumentProxy(active ? "" : "to", " rest")
+    if active { proxy.type("to") }
+    proxy.selectedText = ".vn"
+    proxy.type("o")
+    precondition(proxy.left == "too" && proxy.selectedText == nil && proxy.right == " rest")
+    precondition(proxy.deletes == 0)
+}
+// A letter that replaces a completion continues the active word. A new word would give "hoá".
+let completed = UITextDocumentProxy()
+completed.type("ho")
+completed.selectedText = "tel"
+completed.type("as")
+precondition(completed.left == "hóa")
+
+// A selection deletion can leave the proxy one character ahead for the entire presentation.
+let stale = UITextDocumentProxy("Một an")
+stale.selectedText = "n"
+stale.backspace()
+stale.reported_left = "Một ann"
+stale.input.end_input()
+stale.type("s", at: 5)
+precondition(stale.left == "Một ans" && stale.deletes == 1)
+stale.input.begin_input()
+stale.reported_left = nil
+stale.left = "Một an"
+stale.type("s", at: 6)
+precondition(stale.left == "Một án")
+
+for (before, expected) in [("Một ann", "Một ans"), ("a", "s")] {
+    let retained = UITextDocumentProxy(before)
+    retained.reported_after_delete = before
+    retained.backspace()
+    retained.type("s")
+    precondition(retained.left == expected && retained.deletes == 1)
+}
+// Space after the stale deletion must not hide it from a later restoration.
+let hidden = UITextDocumentProxy("Một ann")
+hidden.reported_after_delete = "Một ann"
+hidden.backspace()
+hidden.type(" ")
+hidden.reported_left = "Một ann "
+hidden.backspace()
+hidden.type("s")
+precondition(hidden.left == "Một ans" && hidden.deletes == 2)
+// A context that updates before the next key is only late, so it must not block restoration.
+let late = UITextDocumentProxy("tiêng ")
+late.reported_after_delete = "tiêng "
+late.backspace()
+late.reported_left = nil
+late.type("s")
+precondition(late.left == "tiếng")
+// Two blank lines can report the same context.
+let blank = UITextDocumentProxy("to\n\n")
+blank.reported_left = "\n"
+blank.reported_after_delete = "\n"
+blank.backspace()
+blank.reported_after_delete = nil
+blank.backspace()
+blank.type("o")
+precondition(blank.left == "tô")
+
+// Delayed callbacks and a silent mismatch must not let a late insert replace the wrong letter.
+for callback in [false, true] {
+    let proxy = UITextDocumentProxy()
+    proxy.type("tie")
+    proxy.reported_left = "ti"
+    if callback { proxy.input.end_input() }
+    proxy.type("s", at: callback ? 0.49 : 1)
+    precondition(proxy.left == "ties" && proxy.deletes == 0)
+}
+for time in [0.49, 0.5] {
+    let proxy = UITextDocumentProxy()
+    proxy.type("to")
+    proxy.input.end_input()
+    proxy.left = "new to"
+    proxy.type("o", at: time)
+    precondition(proxy.left == (time < 0.5 ? "new too" : "new tô"))
+    precondition(proxy.deletes == (time < 0.5 ? 0 : 1))
+}
+
+// A mismatch on Backspace also starts the short timeout. A matching suffix stays active.
+let moved = UITextDocumentProxy()
+moved.type("an")
+moved.left = "to "
+moved.backspace()
+moved.type("o", at: 0.1)
+precondition(moved.left == "too" && moved.deletes == 1)
+let matching = UITextDocumentProxy()
+matching.type("to")
+matching.left = "other to"
+matching.type("o", at: 0.1)
+precondition(matching.left == "other tô" && matching.deletes == 1)
+
+// Repeated Delete only removes characters. Continue as if the word had never been committed.
+let resumed = UITextDocumentProxy("tiêng abc")
+for _ in 0..<4 { resumed.backspace() }
+precondition(resumed.left == "tiêng" && resumed.inserts == 0)
+let continuous = UITextDocumentProxy()
+continuous.type("tieeng")
+for proxy in [resumed, continuous] {
+    proxy.type("s")
+    precondition(proxy.left == "tiếng")
+    proxy.backspace()
+    proxy.type("gf")
+    precondition(proxy.left == "tiềng")
+}
+
 // Run the extension's geometry and touch selection without an iOS host.
 let reference = CGRect(x: 0, y: 0, width: 446, height: 245)
 let letters = KeyboardLayout(
