@@ -86,6 +86,193 @@ const Span = struct {
         return .{ .base = base, .diacritic = diacritic, .tone = tone };
     }
 
+    // Check if the UTF-16 code unit is a character that Span.to_utf16 can produce.
+    fn is_valid_utf16(utf16: u16) bool {
+        // fast path, plain alphabet.
+        if (utf16 < 128 and isAlphabetic(@intCast(utf16))) {
+            return true;
+        }
+
+        return switch (utf16) {
+            0x00E1, 0x00E0, 0x1EA3, 0x00E3, 0x1EA1 => true, // á, à, ả, ã, ạ.
+            0x0103, 0x1EAF, 0x1EB1, 0x1EB3, 0x1EB5, 0x1EB7 => true, // ă, ắ, ằ, ẳ, ẵ, ặ.
+            0x00E2, 0x1EA5, 0x1EA7, 0x1EA9, 0x1EAB, 0x1EAD => true, // â, ấ, ầ, ẩ, ẫ, ậ.
+            0x00C1, 0x00C0, 0x1EA2, 0x00C3, 0x1EA0 => true, // Á, À, Ả, Ã, Ạ.
+            0x0102, 0x1EAE, 0x1EB0, 0x1EB2, 0x1EB4, 0x1EB6 => true, // Ă, Ắ, Ằ, Ẳ, Ẵ, Ặ.
+            0x00C2, 0x1EA4, 0x1EA6, 0x1EA8, 0x1EAA, 0x1EAC => true, // Â, Ấ, Ầ, Ẩ, Ẫ, Ậ.
+            0x0111 => true, // đ.
+            0x0110 => true, // Đ.
+            0x00E9, 0x00E8, 0x1EBB, 0x1EBD, 0x1EB9 => true, // é, è, ẻ, ẽ, ẹ.
+            0x00EA, 0x1EBF, 0x1EC1, 0x1EC3, 0x1EC5, 0x1EC7 => true, // ê, ế, ề, ể, ễ, ệ.
+            0x00C9, 0x00C8, 0x1EBA, 0x1EBC, 0x1EB8 => true, // É, È, Ẻ, Ẽ, Ẹ.
+            0x00CA, 0x1EBE, 0x1EC0, 0x1EC2, 0x1EC4, 0x1EC6 => true, // Ê, Ế, Ề, Ể, Ễ, Ệ.
+            0x00ED, 0x00EC, 0x1EC9, 0x0129, 0x1ECB => true, // í, ì, ỉ, ĩ, ị.
+            0x00CD, 0x00CC, 0x1EC8, 0x0128, 0x1ECA => true, // Í, Ì, Ỉ, Ĩ, Ị.
+            0x00F3, 0x00F2, 0x1ECF, 0x00F5, 0x1ECD => true, // ó, ò, ỏ, õ, ọ.
+            0x00F4, 0x1ED1, 0x1ED3, 0x1ED5, 0x1ED7, 0x1ED9 => true, // ô, ố, ồ, ổ, ỗ, ộ.
+            0x01A1, 0x1EDB, 0x1EDD, 0x1EDF, 0x1EE1, 0x1EE3 => true, // ơ, ớ, ờ, ở, ỡ, ợ.
+            0x00D3, 0x00D2, 0x1ECE, 0x00D5, 0x1ECC => true, // Ó, Ò, Ỏ, Õ, Ọ.
+            0x00D4, 0x1ED0, 0x1ED2, 0x1ED4, 0x1ED6, 0x1ED8 => true, // Ô, Ố, Ồ, Ổ, Ỗ, Ộ.
+            0x01A0, 0x1EDA, 0x1EDC, 0x1EDE, 0x1EE0, 0x1EE2 => true, // Ơ, Ớ, Ờ, Ở, Ỡ, Ợ.
+            0x00FA, 0x00F9, 0x1EE7, 0x0169, 0x1EE5 => true, // ú, ù, ủ, ũ, ụ.
+            0x01B0, 0x1EE9, 0x1EEB, 0x1EED, 0x1EEF, 0x1EF1 => true, // ư, ứ, ừ, ử, ữ, ự.
+            0x00DA, 0x00D9, 0x1EE6, 0x0168, 0x1EE4 => true, // Ú, Ù, Ủ, Ũ, Ụ.
+            0x01AF, 0x1EE8, 0x1EEA, 0x1EEC, 0x1EEE, 0x1EF0 => true, // Ư, Ứ, Ừ, Ử, Ữ, Ự.
+            0x00FD, 0x1EF3, 0x1EF7, 0x1EF9, 0x1EF5 => true, // ý, ỳ, ỷ, ỹ, ỵ.
+            0x00DD, 0x1EF2, 0x1EF6, 0x1EF8, 0x1EF4 => true, // Ý, Ỳ, Ỷ, Ỹ, Ỵ.
+            else => false,
+        };
+    }
+
+    // Create a Span from one UTF-16 code unit. The inverse of Span.to_utf16.
+    fn init_utf16(utf16: u16) Span {
+        // Only allow characters that Span.to_utf16 can produce.
+        assert(Span.is_valid_utf16(utf16));
+
+        // fast path, plain alphabet.
+        if (utf16 < 128 and isAlphabetic(@intCast(utf16))) {
+            return Span.init(@intCast(utf16));
+        }
+
+        switch (utf16) {
+            0x00E1 => return Span.init_diacritic_tone('a', .empty, .rising), // á.
+            0x00E0 => return Span.init_diacritic_tone('a', .empty, .falling), // à.
+            0x1EA3 => return Span.init_diacritic_tone('a', .empty, .dipping_rising), // ả.
+            0x00E3 => return Span.init_diacritic_tone('a', .empty, .rising_glottalized), // ã.
+            0x1EA1 => return Span.init_diacritic_tone('a', .empty, .falling_glottalized), // ạ.
+            0x0103 => return Span.init_diacritic_tone('a', .breve, .level), // ă.
+            0x1EAF => return Span.init_diacritic_tone('a', .breve, .rising), // ắ.
+            0x1EB1 => return Span.init_diacritic_tone('a', .breve, .falling), // ằ.
+            0x1EB3 => return Span.init_diacritic_tone('a', .breve, .dipping_rising), // ẳ.
+            0x1EB5 => return Span.init_diacritic_tone('a', .breve, .rising_glottalized), // ẵ.
+            0x1EB7 => return Span.init_diacritic_tone('a', .breve, .falling_glottalized), // ặ.
+            0x00E2 => return Span.init_diacritic_tone('a', .circumflex, .level), // â.
+            0x1EA5 => return Span.init_diacritic_tone('a', .circumflex, .rising), // ấ.
+            0x1EA7 => return Span.init_diacritic_tone('a', .circumflex, .falling), // ầ.
+            0x1EA9 => return Span.init_diacritic_tone('a', .circumflex, .dipping_rising), // ẩ.
+            0x1EAB => return Span.init_diacritic_tone('a', .circumflex, .rising_glottalized), // ẫ.
+            0x1EAD => return Span.init_diacritic_tone('a', .circumflex, .falling_glottalized), // ậ.
+            0x00C1 => return Span.init_diacritic_tone('A', .empty, .rising), // Á.
+            0x00C0 => return Span.init_diacritic_tone('A', .empty, .falling), // À.
+            0x1EA2 => return Span.init_diacritic_tone('A', .empty, .dipping_rising), // Ả.
+            0x00C3 => return Span.init_diacritic_tone('A', .empty, .rising_glottalized), // Ã.
+            0x1EA0 => return Span.init_diacritic_tone('A', .empty, .falling_glottalized), // Ạ.
+            0x0102 => return Span.init_diacritic_tone('A', .breve, .level), // Ă.
+            0x1EAE => return Span.init_diacritic_tone('A', .breve, .rising), // Ắ.
+            0x1EB0 => return Span.init_diacritic_tone('A', .breve, .falling), // Ằ.
+            0x1EB2 => return Span.init_diacritic_tone('A', .breve, .dipping_rising), // Ẳ.
+            0x1EB4 => return Span.init_diacritic_tone('A', .breve, .rising_glottalized), // Ẵ.
+            0x1EB6 => return Span.init_diacritic_tone('A', .breve, .falling_glottalized), // Ặ.
+            0x00C2 => return Span.init_diacritic_tone('A', .circumflex, .level), // Â.
+            0x1EA4 => return Span.init_diacritic_tone('A', .circumflex, .rising), // Ấ.
+            0x1EA6 => return Span.init_diacritic_tone('A', .circumflex, .falling), // Ầ.
+            0x1EA8 => return Span.init_diacritic_tone('A', .circumflex, .dipping_rising), // Ẩ.
+            0x1EAA => return Span.init_diacritic_tone('A', .circumflex, .rising_glottalized), // Ẫ.
+            0x1EAC => return Span.init_diacritic_tone('A', .circumflex, .falling_glottalized), // Ậ.
+            0x0111 => return Span.init_diacritic_tone('d', .stroke, .level), // đ.
+            0x0110 => return Span.init_diacritic_tone('D', .stroke, .level), // Đ.
+            0x00E9 => return Span.init_diacritic_tone('e', .empty, .rising), // é.
+            0x00E8 => return Span.init_diacritic_tone('e', .empty, .falling), // è.
+            0x1EBB => return Span.init_diacritic_tone('e', .empty, .dipping_rising), // ẻ.
+            0x1EBD => return Span.init_diacritic_tone('e', .empty, .rising_glottalized), // ẽ.
+            0x1EB9 => return Span.init_diacritic_tone('e', .empty, .falling_glottalized), // ẹ.
+            0x00EA => return Span.init_diacritic_tone('e', .circumflex, .level), // ê.
+            0x1EBF => return Span.init_diacritic_tone('e', .circumflex, .rising), // ế.
+            0x1EC1 => return Span.init_diacritic_tone('e', .circumflex, .falling), // ề.
+            0x1EC3 => return Span.init_diacritic_tone('e', .circumflex, .dipping_rising), // ể.
+            0x1EC5 => return Span.init_diacritic_tone('e', .circumflex, .rising_glottalized), // ễ.
+            0x1EC7 => return Span.init_diacritic_tone('e', .circumflex, .falling_glottalized), // ệ.
+            0x00C9 => return Span.init_diacritic_tone('E', .empty, .rising), // É.
+            0x00C8 => return Span.init_diacritic_tone('E', .empty, .falling), // È.
+            0x1EBA => return Span.init_diacritic_tone('E', .empty, .dipping_rising), // Ẻ.
+            0x1EBC => return Span.init_diacritic_tone('E', .empty, .rising_glottalized), // Ẽ.
+            0x1EB8 => return Span.init_diacritic_tone('E', .empty, .falling_glottalized), // Ẹ.
+            0x00CA => return Span.init_diacritic_tone('E', .circumflex, .level), // Ê.
+            0x1EBE => return Span.init_diacritic_tone('E', .circumflex, .rising), // Ế.
+            0x1EC0 => return Span.init_diacritic_tone('E', .circumflex, .falling), // Ề.
+            0x1EC2 => return Span.init_diacritic_tone('E', .circumflex, .dipping_rising), // Ể.
+            0x1EC4 => return Span.init_diacritic_tone('E', .circumflex, .rising_glottalized), // Ễ.
+            0x1EC6 => return Span.init_diacritic_tone('E', .circumflex, .falling_glottalized), // Ệ.
+            0x00ED => return Span.init_diacritic_tone('i', .empty, .rising), // í.
+            0x00EC => return Span.init_diacritic_tone('i', .empty, .falling), // ì.
+            0x1EC9 => return Span.init_diacritic_tone('i', .empty, .dipping_rising), // ỉ.
+            0x0129 => return Span.init_diacritic_tone('i', .empty, .rising_glottalized), // ĩ.
+            0x1ECB => return Span.init_diacritic_tone('i', .empty, .falling_glottalized), // ị.
+            0x00CD => return Span.init_diacritic_tone('I', .empty, .rising), // Í.
+            0x00CC => return Span.init_diacritic_tone('I', .empty, .falling), // Ì.
+            0x1EC8 => return Span.init_diacritic_tone('I', .empty, .dipping_rising), // Ỉ.
+            0x0128 => return Span.init_diacritic_tone('I', .empty, .rising_glottalized), // Ĩ.
+            0x1ECA => return Span.init_diacritic_tone('I', .empty, .falling_glottalized), // Ị.
+            0x00F3 => return Span.init_diacritic_tone('o', .empty, .rising), // ó.
+            0x00F2 => return Span.init_diacritic_tone('o', .empty, .falling), // ò.
+            0x1ECF => return Span.init_diacritic_tone('o', .empty, .dipping_rising), // ỏ.
+            0x00F5 => return Span.init_diacritic_tone('o', .empty, .rising_glottalized), // õ.
+            0x1ECD => return Span.init_diacritic_tone('o', .empty, .falling_glottalized), // ọ.
+            0x00F4 => return Span.init_diacritic_tone('o', .circumflex, .level), // ô.
+            0x1ED1 => return Span.init_diacritic_tone('o', .circumflex, .rising), // ố.
+            0x1ED3 => return Span.init_diacritic_tone('o', .circumflex, .falling), // ồ.
+            0x1ED5 => return Span.init_diacritic_tone('o', .circumflex, .dipping_rising), // ổ.
+            0x1ED7 => return Span.init_diacritic_tone('o', .circumflex, .rising_glottalized), // ỗ.
+            0x1ED9 => return Span.init_diacritic_tone('o', .circumflex, .falling_glottalized), // ộ.
+            0x01A1 => return Span.init_diacritic_tone('o', .horn, .level), // ơ.
+            0x1EDB => return Span.init_diacritic_tone('o', .horn, .rising), // ớ.
+            0x1EDD => return Span.init_diacritic_tone('o', .horn, .falling), // ờ.
+            0x1EDF => return Span.init_diacritic_tone('o', .horn, .dipping_rising), // ở.
+            0x1EE1 => return Span.init_diacritic_tone('o', .horn, .rising_glottalized), // ỡ.
+            0x1EE3 => return Span.init_diacritic_tone('o', .horn, .falling_glottalized), // ợ.
+            0x00D3 => return Span.init_diacritic_tone('O', .empty, .rising), // Ó.
+            0x00D2 => return Span.init_diacritic_tone('O', .empty, .falling), // Ò.
+            0x1ECE => return Span.init_diacritic_tone('O', .empty, .dipping_rising), // Ỏ.
+            0x00D5 => return Span.init_diacritic_tone('O', .empty, .rising_glottalized), // Õ.
+            0x1ECC => return Span.init_diacritic_tone('O', .empty, .falling_glottalized), // Ọ.
+            0x00D4 => return Span.init_diacritic_tone('O', .circumflex, .level), // Ô.
+            0x1ED0 => return Span.init_diacritic_tone('O', .circumflex, .rising), // Ố.
+            0x1ED2 => return Span.init_diacritic_tone('O', .circumflex, .falling), // Ồ.
+            0x1ED4 => return Span.init_diacritic_tone('O', .circumflex, .dipping_rising), // Ổ.
+            0x1ED6 => return Span.init_diacritic_tone('O', .circumflex, .rising_glottalized), // Ỗ.
+            0x1ED8 => return Span.init_diacritic_tone('O', .circumflex, .falling_glottalized), // Ộ.
+            0x01A0 => return Span.init_diacritic_tone('O', .horn, .level), // Ơ.
+            0x1EDA => return Span.init_diacritic_tone('O', .horn, .rising), // Ớ.
+            0x1EDC => return Span.init_diacritic_tone('O', .horn, .falling), // Ờ.
+            0x1EDE => return Span.init_diacritic_tone('O', .horn, .dipping_rising), // Ở.
+            0x1EE0 => return Span.init_diacritic_tone('O', .horn, .rising_glottalized), // Ỡ.
+            0x1EE2 => return Span.init_diacritic_tone('O', .horn, .falling_glottalized), // Ợ.
+            0x00FA => return Span.init_diacritic_tone('u', .empty, .rising), // ú.
+            0x00F9 => return Span.init_diacritic_tone('u', .empty, .falling), // ù.
+            0x1EE7 => return Span.init_diacritic_tone('u', .empty, .dipping_rising), // ủ.
+            0x0169 => return Span.init_diacritic_tone('u', .empty, .rising_glottalized), // ũ.
+            0x1EE5 => return Span.init_diacritic_tone('u', .empty, .falling_glottalized), // ụ.
+            0x01B0 => return Span.init_diacritic_tone('u', .horn, .level), // ư.
+            0x1EE9 => return Span.init_diacritic_tone('u', .horn, .rising), // ứ.
+            0x1EEB => return Span.init_diacritic_tone('u', .horn, .falling), // ừ.
+            0x1EED => return Span.init_diacritic_tone('u', .horn, .dipping_rising), // ử.
+            0x1EEF => return Span.init_diacritic_tone('u', .horn, .rising_glottalized), // ữ.
+            0x1EF1 => return Span.init_diacritic_tone('u', .horn, .falling_glottalized), // ự.
+            0x00DA => return Span.init_diacritic_tone('U', .empty, .rising), // Ú.
+            0x00D9 => return Span.init_diacritic_tone('U', .empty, .falling), // Ù.
+            0x1EE6 => return Span.init_diacritic_tone('U', .empty, .dipping_rising), // Ủ.
+            0x0168 => return Span.init_diacritic_tone('U', .empty, .rising_glottalized), // Ũ.
+            0x1EE4 => return Span.init_diacritic_tone('U', .empty, .falling_glottalized), // Ụ.
+            0x01AF => return Span.init_diacritic_tone('U', .horn, .level), // Ư.
+            0x1EE8 => return Span.init_diacritic_tone('U', .horn, .rising), // Ứ.
+            0x1EEA => return Span.init_diacritic_tone('U', .horn, .falling), // Ừ.
+            0x1EEC => return Span.init_diacritic_tone('U', .horn, .dipping_rising), // Ử.
+            0x1EEE => return Span.init_diacritic_tone('U', .horn, .rising_glottalized), // Ữ.
+            0x1EF0 => return Span.init_diacritic_tone('U', .horn, .falling_glottalized), // Ự.
+            0x00FD => return Span.init_diacritic_tone('y', .empty, .rising), // ý.
+            0x1EF3 => return Span.init_diacritic_tone('y', .empty, .falling), // ỳ.
+            0x1EF7 => return Span.init_diacritic_tone('y', .empty, .dipping_rising), // ỷ.
+            0x1EF9 => return Span.init_diacritic_tone('y', .empty, .rising_glottalized), // ỹ.
+            0x1EF5 => return Span.init_diacritic_tone('y', .empty, .falling_glottalized), // ỵ.
+            0x00DD => return Span.init_diacritic_tone('Y', .empty, .rising), // Ý.
+            0x1EF2 => return Span.init_diacritic_tone('Y', .empty, .falling), // Ỳ.
+            0x1EF6 => return Span.init_diacritic_tone('Y', .empty, .dipping_rising), // Ỷ.
+            0x1EF8 => return Span.init_diacritic_tone('Y', .empty, .rising_glottalized), // Ỹ.
+            0x1EF4 => return Span.init_diacritic_tone('Y', .empty, .falling_glottalized), // Ỵ.
+            else => unreachable,
+        }
+    }
+
     // Compare only base character, ignore case and other aspects.
     fn equals_ignore_case_diacritic_tone(self: *const Span, base: u8) bool {
         // Base must be alphabet letters.
@@ -549,36 +736,227 @@ test "expect Span.init_diacritic_tone can construct all vowels with all tones" {
     }
 }
 
+const span_utf16_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const SpanUtf16Case = struct { base: u8, diacritic: Diacritic, tone: Tone, utf16: u16 };
+const span_utf16_cases = [_]SpanUtf16Case{
+    .{ .base = 'a', .diacritic = .empty, .tone = .rising, .utf16 = 0x00E1 }, // á.
+    .{ .base = 'a', .diacritic = .empty, .tone = .falling, .utf16 = 0x00E0 }, // à.
+    .{ .base = 'a', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EA3 }, // ả.
+    .{ .base = 'a', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x00E3 }, // ã.
+    .{ .base = 'a', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EA1 }, // ạ.
+    .{ .base = 'a', .diacritic = .breve, .tone = .level, .utf16 = 0x0103 }, // ă.
+    .{ .base = 'a', .diacritic = .breve, .tone = .rising, .utf16 = 0x1EAF }, // ắ.
+    .{ .base = 'a', .diacritic = .breve, .tone = .falling, .utf16 = 0x1EB1 }, // ằ.
+    .{ .base = 'a', .diacritic = .breve, .tone = .dipping_rising, .utf16 = 0x1EB3 }, // ẳ.
+    .{ .base = 'a', .diacritic = .breve, .tone = .rising_glottalized, .utf16 = 0x1EB5 }, // ẵ.
+    .{ .base = 'a', .diacritic = .breve, .tone = .falling_glottalized, .utf16 = 0x1EB7 }, // ặ.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00E2 }, // â.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1EA5 }, // ấ.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1EA7 }, // ầ.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1EA9 }, // ẩ.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1EAB }, // ẫ.
+    .{ .base = 'a', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1EAD }, // ậ.
+    .{ .base = 'd', .diacritic = .stroke, .tone = .level, .utf16 = 0x0111 }, // đ.
+    .{ .base = 'e', .diacritic = .empty, .tone = .rising, .utf16 = 0x00E9 }, // é.
+    .{ .base = 'e', .diacritic = .empty, .tone = .falling, .utf16 = 0x00E8 }, // è.
+    .{ .base = 'e', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EBB }, // ẻ.
+    .{ .base = 'e', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x1EBD }, // ẽ.
+    .{ .base = 'e', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EB9 }, // ẹ.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00EA }, // ê.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1EBF }, // ế.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1EC1 }, // ề.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1EC3 }, // ể.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1EC5 }, // ễ.
+    .{ .base = 'e', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1EC7 }, // ệ.
+    .{ .base = 'i', .diacritic = .empty, .tone = .rising, .utf16 = 0x00ED }, // í.
+    .{ .base = 'i', .diacritic = .empty, .tone = .falling, .utf16 = 0x00EC }, // ì.
+    .{ .base = 'i', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EC9 }, // ỉ.
+    .{ .base = 'i', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x0129 }, // ĩ.
+    .{ .base = 'i', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1ECB }, // ị.
+    .{ .base = 'o', .diacritic = .empty, .tone = .rising, .utf16 = 0x00F3 }, // ó.
+    .{ .base = 'o', .diacritic = .empty, .tone = .falling, .utf16 = 0x00F2 }, // ò.
+    .{ .base = 'o', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1ECF }, // ỏ.
+    .{ .base = 'o', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x00F5 }, // õ.
+    .{ .base = 'o', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1ECD }, // ọ.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00F4 }, // ô.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1ED1 }, // ố.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1ED3 }, // ồ.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1ED5 }, // ổ.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1ED7 }, // ỗ.
+    .{ .base = 'o', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1ED9 }, // ộ.
+    .{ .base = 'o', .diacritic = .horn, .tone = .level, .utf16 = 0x01A1 }, // ơ.
+    .{ .base = 'o', .diacritic = .horn, .tone = .rising, .utf16 = 0x1EDB }, // ớ.
+    .{ .base = 'o', .diacritic = .horn, .tone = .falling, .utf16 = 0x1EDD }, // ờ.
+    .{ .base = 'o', .diacritic = .horn, .tone = .dipping_rising, .utf16 = 0x1EDF }, // ở.
+    .{ .base = 'o', .diacritic = .horn, .tone = .rising_glottalized, .utf16 = 0x1EE1 }, // ỡ.
+    .{ .base = 'o', .diacritic = .horn, .tone = .falling_glottalized, .utf16 = 0x1EE3 }, // ợ.
+    .{ .base = 'u', .diacritic = .empty, .tone = .rising, .utf16 = 0x00FA }, // ú.
+    .{ .base = 'u', .diacritic = .empty, .tone = .falling, .utf16 = 0x00F9 }, // ù.
+    .{ .base = 'u', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EE7 }, // ủ.
+    .{ .base = 'u', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x0169 }, // ũ.
+    .{ .base = 'u', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EE5 }, // ụ.
+    .{ .base = 'u', .diacritic = .horn, .tone = .level, .utf16 = 0x01B0 }, // ư.
+    .{ .base = 'u', .diacritic = .horn, .tone = .rising, .utf16 = 0x1EE9 }, // ứ.
+    .{ .base = 'u', .diacritic = .horn, .tone = .falling, .utf16 = 0x1EEB }, // ừ.
+    .{ .base = 'u', .diacritic = .horn, .tone = .dipping_rising, .utf16 = 0x1EED }, // ử.
+    .{ .base = 'u', .diacritic = .horn, .tone = .rising_glottalized, .utf16 = 0x1EEF }, // ữ.
+    .{ .base = 'u', .diacritic = .horn, .tone = .falling_glottalized, .utf16 = 0x1EF1 }, // ự.
+    .{ .base = 'y', .diacritic = .empty, .tone = .rising, .utf16 = 0x00FD }, // ý.
+    .{ .base = 'y', .diacritic = .empty, .tone = .falling, .utf16 = 0x1EF3 }, // ỳ.
+    .{ .base = 'y', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EF7 }, // ỷ.
+    .{ .base = 'y', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x1EF9 }, // ỹ.
+    .{ .base = 'y', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EF5 }, // ỵ.
+
+    .{ .base = 'A', .diacritic = .empty, .tone = .rising, .utf16 = 0x00C1 }, // Á.
+    .{ .base = 'A', .diacritic = .empty, .tone = .falling, .utf16 = 0x00C0 }, // À.
+    .{ .base = 'A', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EA2 }, // Ả.
+    .{ .base = 'A', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x00C3 }, // Ã.
+    .{ .base = 'A', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EA0 }, // Ạ.
+    .{ .base = 'A', .diacritic = .breve, .tone = .level, .utf16 = 0x0102 }, // Ă.
+    .{ .base = 'A', .diacritic = .breve, .tone = .rising, .utf16 = 0x1EAE }, // Ắ.
+    .{ .base = 'A', .diacritic = .breve, .tone = .falling, .utf16 = 0x1EB0 }, // Ằ.
+    .{ .base = 'A', .diacritic = .breve, .tone = .dipping_rising, .utf16 = 0x1EB2 }, // Ẳ.
+    .{ .base = 'A', .diacritic = .breve, .tone = .rising_glottalized, .utf16 = 0x1EB4 }, // Ẵ.
+    .{ .base = 'A', .diacritic = .breve, .tone = .falling_glottalized, .utf16 = 0x1EB6 }, // Ặ.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00C2 }, // Â.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1EA4 }, // Ấ.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1EA6 }, // Ầ.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1EA8 }, // Ẩ.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1EAA }, // Ẫ.
+    .{ .base = 'A', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1EAC }, // Ậ.
+    .{ .base = 'D', .diacritic = .stroke, .tone = .level, .utf16 = 0x0110 }, // Đ.
+    .{ .base = 'E', .diacritic = .empty, .tone = .rising, .utf16 = 0x00C9 }, // É.
+    .{ .base = 'E', .diacritic = .empty, .tone = .falling, .utf16 = 0x00C8 }, // È.
+    .{ .base = 'E', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EBA }, // Ẻ.
+    .{ .base = 'E', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x1EBC }, // Ẽ.
+    .{ .base = 'E', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EB8 }, // Ẹ.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00CA }, // Ê.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1EBE }, // Ế.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1EC0 }, // Ề.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1EC2 }, // Ể.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1EC4 }, // Ễ.
+    .{ .base = 'E', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1EC6 }, // Ệ.
+    .{ .base = 'I', .diacritic = .empty, .tone = .rising, .utf16 = 0x00CD }, // Í.
+    .{ .base = 'I', .diacritic = .empty, .tone = .falling, .utf16 = 0x00CC }, // Ì.
+    .{ .base = 'I', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EC8 }, // Ỉ.
+    .{ .base = 'I', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x0128 }, // Ĩ.
+    .{ .base = 'I', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1ECA }, // Ị.
+    .{ .base = 'O', .diacritic = .empty, .tone = .rising, .utf16 = 0x00D3 }, // Ó.
+    .{ .base = 'O', .diacritic = .empty, .tone = .falling, .utf16 = 0x00D2 }, // Ò.
+    .{ .base = 'O', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1ECE }, // Ỏ.
+    .{ .base = 'O', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x00D5 }, // Õ.
+    .{ .base = 'O', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1ECC }, // Ọ.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .level, .utf16 = 0x00D4 }, // Ô.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .rising, .utf16 = 0x1ED0 }, // Ố.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .falling, .utf16 = 0x1ED2 }, // Ồ.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .dipping_rising, .utf16 = 0x1ED4 }, // Ổ.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .rising_glottalized, .utf16 = 0x1ED6 }, // Ỗ.
+    .{ .base = 'O', .diacritic = .circumflex, .tone = .falling_glottalized, .utf16 = 0x1ED8 }, // Ộ.
+    .{ .base = 'O', .diacritic = .horn, .tone = .level, .utf16 = 0x01A0 }, // Ơ.
+    .{ .base = 'O', .diacritic = .horn, .tone = .rising, .utf16 = 0x1EDA }, // Ớ.
+    .{ .base = 'O', .diacritic = .horn, .tone = .falling, .utf16 = 0x1EDC }, // Ờ.
+    .{ .base = 'O', .diacritic = .horn, .tone = .dipping_rising, .utf16 = 0x1EDE }, // Ở.
+    .{ .base = 'O', .diacritic = .horn, .tone = .rising_glottalized, .utf16 = 0x1EE0 }, // Ỡ.
+    .{ .base = 'O', .diacritic = .horn, .tone = .falling_glottalized, .utf16 = 0x1EE2 }, // Ợ.
+    .{ .base = 'U', .diacritic = .empty, .tone = .rising, .utf16 = 0x00DA }, // Ú.
+    .{ .base = 'U', .diacritic = .empty, .tone = .falling, .utf16 = 0x00D9 }, // Ù.
+    .{ .base = 'U', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EE6 }, // Ủ.
+    .{ .base = 'U', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x0168 }, // Ũ.
+    .{ .base = 'U', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EE4 }, // Ụ.
+    .{ .base = 'U', .diacritic = .horn, .tone = .level, .utf16 = 0x01AF }, // Ư.
+    .{ .base = 'U', .diacritic = .horn, .tone = .rising, .utf16 = 0x1EE8 }, // Ứ.
+    .{ .base = 'U', .diacritic = .horn, .tone = .falling, .utf16 = 0x1EEA }, // Ừ.
+    .{ .base = 'U', .diacritic = .horn, .tone = .dipping_rising, .utf16 = 0x1EEC }, // Ử.
+    .{ .base = 'U', .diacritic = .horn, .tone = .rising_glottalized, .utf16 = 0x1EEE }, // Ữ.
+    .{ .base = 'U', .diacritic = .horn, .tone = .falling_glottalized, .utf16 = 0x1EF0 }, // Ự.
+    .{ .base = 'Y', .diacritic = .empty, .tone = .rising, .utf16 = 0x00DD }, // Ý.
+    .{ .base = 'Y', .diacritic = .empty, .tone = .falling, .utf16 = 0x1EF2 }, // Ỳ.
+    .{ .base = 'Y', .diacritic = .empty, .tone = .dipping_rising, .utf16 = 0x1EF6 }, // Ỷ.
+    .{ .base = 'Y', .diacritic = .empty, .tone = .rising_glottalized, .utf16 = 0x1EF8 }, // Ỹ.
+    .{ .base = 'Y', .diacritic = .empty, .tone = .falling_glottalized, .utf16 = 0x1EF4 }, // Ỵ.
+};
+
+test "expect Span.is_valid_utf16 accepts all valid UTF-16 code units" {
+    // Arrange
+    for (span_utf16_alphabet) |c| {
+        // Act
+        const valid = Span.is_valid_utf16(c);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+
+    for (span_utf16_cases) |c| {
+        // Act
+        const valid = Span.is_valid_utf16(c.utf16);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+
+    try expectEqual(186, span_utf16_alphabet.len + span_utf16_cases.len);
+}
+
+test "expect Span.is_valid_utf16 rejects all invalid UTF-16 code units" {
+    // Arrange
+    var valid: [maxInt(u16) + 1]bool = @splat(false);
+    for (span_utf16_alphabet) |c| valid[c] = true;
+    for (span_utf16_cases) |c| valid[c.utf16] = true;
+
+    var rejected: u32 = 0;
+    for (valid, 0..) |is_valid, utf16| {
+        if (is_valid) continue;
+
+        // Act
+        const result = Span.is_valid_utf16(@intCast(utf16));
+
+        // Assert
+        try expectEqual(false, result);
+        rejected += 1;
+    }
+
+    try expectEqual(65_350, rejected);
+}
+
+test "expect Span.init_utf16 can construct Span from all valid UTF-16 code units" {
+    // Arrange
+    for (span_utf16_alphabet) |c| {
+        // Act
+        const sp = Span.init_utf16(c);
+
+        // Assert
+        try expectEqual(c, sp.base);
+        try expectEqual(.empty, sp.diacritic);
+        try expectEqual(.level, sp.tone);
+    }
+
+    for (span_utf16_cases) |c| {
+        // Act
+        const sp = Span.init_utf16(c.utf16);
+
+        // Assert
+        try expectEqual(c.base, sp.base);
+        try expectEqual(c.diacritic, sp.diacritic);
+        try expectEqual(c.tone, sp.tone);
+    }
+}
+
 test "expect Span.to_utf16 produces correct UTF-16 code point" {
     // Arrange
-    const Case = struct { base: u8, diacritic: Diacritic, tone: Tone, expected: u16 };
-    const cases = [_]Case{
-        .{ .base = 'a', .diacritic = .empty, .tone = .level, .expected = 0x0061 }, // a.
-        .{ .base = 'Z', .diacritic = .empty, .tone = .level, .expected = 0x005A }, // Z.
-        .{ .base = 'a', .diacritic = .empty, .tone = .rising, .expected = 0x00E1 }, // á.
-        .{ .base = 'i', .diacritic = .empty, .tone = .rising_glottalized, .expected = 0x0129 }, // ĩ.
-        .{ .base = 'y', .diacritic = .empty, .tone = .falling_glottalized, .expected = 0x1EF5 }, // ỵ.
-        .{ .base = 'a', .diacritic = .breve, .tone = .falling, .expected = 0x1EB1 }, // ằ.
-        .{ .base = 'a', .diacritic = .circumflex, .tone = .dipping_rising, .expected = 0x1EA9 }, // ẩ.
-        .{ .base = 'e', .diacritic = .circumflex, .tone = .falling_glottalized, .expected = 0x1EC7 }, // ệ.
-        .{ .base = 'o', .diacritic = .circumflex, .tone = .rising, .expected = 0x1ED1 }, // ố.
-        .{ .base = 'o', .diacritic = .horn, .tone = .rising_glottalized, .expected = 0x1EE1 }, // ỡ.
-        .{ .base = 'u', .diacritic = .horn, .tone = .falling, .expected = 0x1EEB }, // ừ.
-        .{ .base = 'A', .diacritic = .breve, .tone = .rising, .expected = 0x1EAE }, // Ắ.
-        .{ .base = 'E', .diacritic = .circumflex, .tone = .falling, .expected = 0x1EC0 }, // Ề.
-        .{ .base = 'O', .diacritic = .horn, .tone = .falling_glottalized, .expected = 0x1EE2 }, // Ợ.
-        .{ .base = 'U', .diacritic = .horn, .tone = .dipping_rising, .expected = 0x1EEC }, // Ử.
-        .{ .base = 'Y', .diacritic = .empty, .tone = .rising_glottalized, .expected = 0x1EF8 }, // Ỹ.
-        .{ .base = 'd', .diacritic = .stroke, .tone = .level, .expected = 0x0111 }, // đ.
-        .{ .base = 'D', .diacritic = .stroke, .tone = .level, .expected = 0x0110 }, // Đ.
-    };
+    for (span_utf16_alphabet) |c| {
+        // Act
+        const sp = Span.init(c);
 
-    for (cases) |c| {
+        // Assert
+        try expectEqual(c, sp.to_utf16());
+    }
+
+    for (span_utf16_cases) |c| {
         // Act
         const sp = Span.init_diacritic_tone(c.base, c.diacritic, c.tone);
 
         // Assert
-        try expectEqual(c.expected, sp.to_utf16());
+        try expectEqual(c.utf16, sp.to_utf16());
     }
 }
 
@@ -625,6 +1003,72 @@ const State = struct {
         self.* = .{
             .buffer_effective = undefined,
         };
+    }
+
+    // Check if the word as UTF-16 code units can be used to initialize the State.
+    fn is_valid_word(utf16_string: []const u16) bool {
+        if (utf16_string.len == 0 or utf16_string.len >= buffer_effective_length) return false;
+
+        var previous: ?Span = null;
+        var has_vowel = false;
+        var has_tone = false;
+        for (utf16_string) |utf16| {
+            if (!Span.is_valid_utf16(utf16)) return false;
+            const sp = Span.init_utf16(utf16);
+
+            // Reject letters that require literal input in this position.
+            switch (toUpper(sp.base)) {
+                'F', 'J', 'W' => return false,
+                'Z' => if (previous == null or has_vowel) return false,
+                'S', 'R', 'X' => if (has_vowel) return false,
+                else => {},
+            }
+
+            const toned = sp.tone != .level;
+            if (has_tone and toned) return false;
+
+            var is_vowel = sp.is_vowel();
+            if (previous) |prev| {
+                // QU is a single consonant. Its U must have no diacritic or tone.
+                if (prev.equals_ignore_case_diacritic_tone('Q') and
+                    sp.equals_ignore_case_diacritic_tone('U'))
+                {
+                    if (sp.diacritic != .empty or toned) return false;
+                    is_vowel = false;
+                }
+
+                // Canceling a diacritic starts literal input for these pairs.
+                if (prev.equals_ignore_case_diacritic_tone(sp.base) and
+                    indexOfScalar(u8, "AEOD", toUpper(sp.base)) != null) return false;
+            }
+
+            has_vowel = has_vowel or is_vowel;
+            has_tone = has_tone or toned;
+            previous = sp;
+        }
+        return true;
+    }
+
+    // Initialize the State with an existing word as UTF-16 code units.
+    fn init_utf16_string(self: *State, utf16_string: []const u16) void {
+        // Only allow words that State.is_valid_word accepts.
+        assert(State.is_valid_word(utf16_string));
+
+        self.init();
+        for (utf16_string, 0..) |utf16, i| {
+            self.buffer_effective[i] = Span.init_utf16(utf16);
+        }
+        self.buffer_length = @intCast(utf16_string.len);
+        // A restored one-letter word must not look like a newly typed character.
+        self.buffer_length_previous = self.buffer_length;
+
+        // The buffer must have characters and leave room for the next State.add.
+        assert(self.buffer_length > 0);
+        assert(self.buffer_length < self.buffer_effective.len);
+        // No action is pending and the whole buffer is Telex-processable.
+        assert(self.buffer_length_previous == self.buffer_length);
+        assert(self.buffer_modification_index == null);
+        assert(self.literal_index == null);
     }
 
     fn add(self: *State, c: u8) void {
@@ -1557,14 +2001,14 @@ const State = struct {
                 vowels_start = index + 1;
                 // 2. Set the current index to word_start.
                 word_start = index;
-                // 3. Handle 'QU' case, in this case, U is a part of the consonant 'QU'.
+                // 3. Treat 'QU' as a single consonant.
                 const starts_with_qu = sp.equals_ignore_case_diacritic_tone('Q') and
                     self.buffer_effective[vowels_start.?].equals_ignore_case('U', .empty, .level);
                 if (starts_with_qu and vowels_start.? < vowels_end.?) {
-                    // Has another vowel next to 'U', exclude 'U' from the vowel range.
+                    // Start the vowel range after 'QU'.
                     vowels_start = vowels_start.? + 1;
                 } else if (starts_with_qu and vowels_start.? == vowels_end.?) {
-                    // No other vowels, reset the range to null.
+                    // No vowel follows 'QU'.
                     vowels_start = null;
                     vowels_end = null;
                 }
@@ -1615,8 +2059,7 @@ const State = struct {
         // The word must have vowels.
         assert(word.has_vowels());
 
-        // Exclude exact 'QU' (unadorned 'U') because the pseudo-word scan treats it as a
-        // consonant cluster and never provides it as a toneable vowel.
+        // 'QU' alone is a single consonant and has no vowel to take a tone.
         if (word.length == 2) {
             assert(!(self.buffer_effective[word.start].equals_ignore_case_diacritic_tone('Q') and self.buffer_effective[word.end].equals_ignore_case('U', .empty, .level)));
         }
@@ -1635,7 +2078,7 @@ const State = struct {
 
         // One vowel, put tone on this vowel.
         if (vowels_start == vowels_end) {
-            // The tone must never land on the 'U' of a 'QU' consonant cluster.
+            // Never apply a tone to the 'U' in the consonant 'QU'.
             if (vowels_start > 0) {
                 assert(!(self.buffer_effective[vowels_start - 1].equals_ignore_case_diacritic_tone('Q') and self.buffer_effective[vowels_start].equals_ignore_case_diacritic_tone('U')));
             }
@@ -1722,7 +2165,7 @@ const State = struct {
             tone_index = vowels_start;
         }
 
-        // The tone must never land on the 'U' of a 'QU' consonant cluster.
+        // Never apply a tone to the 'U' in the consonant 'QU'.
         if (tone_index > 0) {
             assert(!(self.buffer_effective[tone_index - 1].equals_ignore_case_diacritic_tone('Q') and self.buffer_effective[tone_index].equals_ignore_case_diacritic_tone('U')));
         }
@@ -1824,6 +2267,362 @@ const State = struct {
         }
     }
 };
+
+test "expect State.is_valid_word accepts words from 1 to 15 code units" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{'a'},
+        &([_]u16{'b'} ** 15),
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects words outside 1 to 15 code units" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{},
+        &([_]u16{'b'} ** 16),
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts words with valid UTF-16 code units" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'b', 'a', 'n' }, // ban.
+        &.{ 0x0111, 0x01B0, 0x1EDD, 'n', 'g' }, // đường.
+        &.{ 'T', 'I', 0x1EBE, 'N', 'G' }, // TIẾNG.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects words with invalid UTF-16 code units" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ '1', 'a' }, // 1a.
+        &.{ 'a', ' ', 'b' }, // a b.
+        &.{ 'a', 0x0301 }, // á (decomposed).
+        &.{ 0x00D0, 'i' }, // Ði.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts Z after the first consonant" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'd', 'z' }, // dz.
+        &.{ 'Q', 'u', 'Z' }, // QuZ.
+        &.{ 'D', 'z', 0x0169, 'n', 'g' }, // Dzũng.
+        &.{ 'D', 'Z', 0x1EBF, 'n', 'h' }, // DZếnh.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects F, J, W and leading Z (ignore cases)" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'f', 'a' }, // fa.
+        &.{ 'F', 'a' }, // Fa.
+        &.{ 'b', 'j', 'a' }, // bja.
+        &.{ 'h', 'a', 'J' }, // haJ.
+        &.{ 'n', 'e', 'w' }, // new.
+        &.{ 'N', 'E', 'W' }, // NEW.
+        &.{ 'z', 'a' }, // za.
+        &.{ 'Z', 'a' }, // Za.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts S, R, X before the vowels" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 's', 'a' }, // sa.
+        &.{ 'r', 0x1ED3, 'i' }, // rồi.
+        &.{ 'X', 'a', 'n', 'h' }, // Xanh.
+        &.{ 't', 'r', 0x0103, 'n', 'g' }, // trăng.
+        &.{ 'q', 'u', 's' }, // qus.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects S, R, X, Z after a vowel (ignore cases)" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 't', 'e', 's', 't' }, // test.
+        &.{ 'c', 'a', 'r' }, // car.
+        &.{ 'M', 'A', 'X' }, // MAX.
+        &.{ 'b', 'a', 'z' }, // baz.
+        &.{ 'b', 'a', 'n', 'z' }, // banz.
+        &.{ 'b', 0x1EDB, 'Z' }, // bớZ.
+        &.{ 'a', 'q', 'u', 's' }, // aqus.
+        &.{ 'q', 'u', 'a', 's' }, // quas.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts words with at most one tone" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 't', 'i', 0x00EA, 'n', 'g' }, // tiêng.
+        &.{ 't', 'i', 0x1EBF, 'n', 'g' }, // tiếng.
+        &.{ 'h', 0x00F2, 'a' }, // hòa.
+        &.{ 'h', 'o', 0x00E0 }, // hoà.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects words with more than one tone" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'h', 0x00F2, 0x00E1 }, // hòá.
+        &.{ 't', 'i', 0x1EBF, 'n', 'g', 'v', 'i', 0x1EC7, 't' }, // tiếngviệt.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts unadorned U after Q" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'q', 'u' }, // qu.
+        &.{ 'q', 'u', 0x00E1 }, // quá.
+        &.{ 'Q', 'U', 0x00DD }, // QUÝ.
+        &.{ 'c', 0x1EE9 }, // cứ.
+        &.{ 'q', 'a', 0x00FA }, // qaú.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects U with diacritic or tone after Q" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'q', 0x00FA, 'a' }, // qúa.
+        &.{ 'q', 0x01B0 }, // qư.
+        &.{ 'q', 0x1EE9 }, // qứ.
+        &.{ 'Q', 0x00DA }, // QÚ.
+        &.{ 's', 'q', 0x01B0, 'a' }, // sqưa.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts non-adjacent A, E, O, D and other adjacent letters" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'k', 'h', 'o', 'e', 'o' }, // khoeo.
+        &.{ 'd', 'a', 'd' }, // dad.
+        &.{ 'h', 0x01B0, 'u' }, // hưu.
+        &.{ 'h', 'e', 'l', 'l', 'o' }, // hello.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.is_valid_word rejects adjacent A, E, O, D with the same base (ignore cases)" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'a', 'A' }, // aA.
+        &.{ 0x00E2, 0x0103 }, // âă.
+        &.{ 's', 'e', 'e' }, // see.
+        &.{ 'x', 'o', 'o', 'n', 'g' }, // xoong.
+        &.{ 'g', 'o', 0x00F2, 'n', 'g' }, // goòng.
+        &.{ 'd', 'd' }, // dd.
+        &.{ 0x0111, 'D' }, // đD.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(false, valid);
+    }
+}
+
+test "expect State.is_valid_word accepts words outside Vietnamese spelling" {
+    // Arrange
+    const words = [_][]const u16{
+        &.{ 'h', 'e', 'l', 'l', 'o' }, // hello.
+        &.{ 'u', 0x01A1, 'n' }, // uơn.
+    };
+
+    for (words) |word| {
+        // Act
+        const valid = State.is_valid_word(word);
+
+        // Assert
+        try expectEqual(true, valid);
+    }
+}
+
+test "expect State.init_utf16_string initializes State with valid words" {
+    // Arrange
+    const Case = struct { word: []const u16, expected: []const Span };
+    const cases = [_]Case{
+        .{
+            .word = &.{'a'}, // a.
+            .expected = &.{Span.init('a')},
+        },
+        .{
+            .word = &([_]u16{'b'} ** 15), // bbbbbbbbbbbbbbb.
+            .expected = &([_]Span{Span.init('b')} ** 15),
+        },
+        .{
+            .word = &.{ 't', 'r', 0x0103, 'n', 'g' }, // trăng.
+            .expected = &.{
+                Span.init('t'),
+                Span.init('r'),
+                Span.init_diacritic('a', .breve),
+                Span.init('n'),
+                Span.init('g'),
+            },
+        },
+        .{
+            .word = &.{ 't', 'i', 0x1EBF, 'n', 'g' }, // tiếng.
+            .expected = &.{
+                Span.init('t'),
+                Span.init('i'),
+                Span.init_diacritic_tone('e', .circumflex, .rising),
+                Span.init('n'),
+                Span.init('g'),
+            },
+        },
+        .{
+            .word = &.{ 0x0110, 0x01B0, 0x1EDD, 'n', 'g' }, // Đường.
+            .expected = &.{
+                Span.init_diacritic('D', .stroke),
+                Span.init_diacritic('u', .horn),
+                Span.init_diacritic_tone('o', .horn, .falling),
+                Span.init('n'),
+                Span.init('g'),
+            },
+        },
+        .{
+            .word = &.{ 'q', 'u', 0x00E1 }, // quá.
+            .expected = &.{
+                Span.init('q'),
+                Span.init('u'),
+                Span.init_diacritic_tone('a', .empty, .rising),
+            },
+        },
+        .{
+            .word = &.{ 'D', 'z', 0x0169, 'n', 'g' }, // Dzũng.
+            .expected = &.{
+                Span.init('D'),
+                Span.init('z'),
+                Span.init_diacritic_tone('u', .empty, .rising_glottalized),
+                Span.init('n'),
+                Span.init('g'),
+            },
+        },
+    };
+
+    for (cases) |c| {
+        var state: State = undefined;
+
+        // Act
+        state.init_utf16_string(c.word);
+
+        // Assert
+        try expectEqual(c.word.len, state.buffer_length);
+        try expectEqual(c.word.len, state.buffer_length_previous);
+        try expectEqual(null, state.literal_index);
+        try expectEqual(null, state.buffer_modification_index);
+        for (c.expected, state.buffer_effective[0..state.buffer_length]) |expected, sp| {
+            try expectEqual(expected.base, sp.base);
+            try expectEqual(expected.diacritic, sp.diacritic);
+            try expectEqual(expected.tone, sp.tone);
+        }
+    }
+}
 
 test "expect State.add handles non-Telex characters one character less than buffer_effective length" {
     // Arrange
@@ -3170,7 +3969,7 @@ test "expect State.apply_tone places tone at the correct vowel for every non-lev
         .{ .seeds = &.{ Span.init('g'), Span.init('i'), Span.init('a') }, .word_start = 0, .word_end = 2, .vowels_start = 1, .vowels_end = 2, .expected_index = 2 },
         .{ .seeds = &.{ Span.init('g'), Span.init('i'), Span.init('a'), Span.init('n') }, .word_start = 0, .word_end = 3, .vowels_start = 1, .vowels_end = 2, .expected_index = 2 },
 
-        // QU consonant-vowel words: the U in QU is not part of the toneable vowel range.
+        // The vowel range starts after the consonant QU.
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('a') }, .word_start = 0, .word_end = 2, .vowels_start = 2, .vowels_end = 2, .expected_index = 2 },
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('a'), Span.init('n') }, .word_start = 0, .word_end = 3, .vowels_start = 2, .vowels_end = 2, .expected_index = 2 },
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('a'), Span.init('y') }, .word_start = 0, .word_end = 3, .vowels_start = 2, .vowels_end = 3, .expected_index = 2 },
@@ -3359,7 +4158,7 @@ test "expect State.add applies non-level tones to the real vowel after 'QU'" {
         .{ .tone = .falling_glottalized, .trigger = 'j' },
     };
     const cases = [_]Case{
-        // Single real vowel after QU.
+        // Single vowel after QU.
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('a') }, .expected_index = 2 },
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('e') }, .expected_index = 2 },
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('i') }, .expected_index = 2 },
@@ -3393,8 +4192,7 @@ test "expect State.add applies non-level tones to the real vowel after 'QU'" {
             // Act
             state.add(tone_case.trigger);
 
-            // Assert: the trigger character is NOT appended; QU remains a consonant cluster and the
-            // requested tone lands on the real vowel after QU.
+            // Assert: the trigger applies a tone to a vowel after QU and is not appended.
             try expectEqual(@as(u8, @intCast(c.seeds.len)), state.buffer_length);
             try expectEqual(@as(?u8, c.expected_index), state.buffer_modification_index);
             try expectEqual(null, state.literal_index);
@@ -3666,7 +4464,7 @@ test "expect State.pseudoword scans and provides a pseudoword correctly" {
         .{ .seeds = &.{ Span.init('n'), Span.init('g'), Span.init('i'), Span.init('a'), Span.init('n') }, .word_start = 1, .word_end = 4, .vowels_start = 2, .vowels_end = 3, .length = 4 },
         .{ .seeds = &.{ Span.init('t'), Span.init('h'), Span.init('u'), Span.init('y'), Span.init('n'), Span.init('h') }, .word_start = 1, .word_end = 5, .vowels_start = 2, .vowels_end = 3, .length = 5 },
 
-        // The U in leading QU is part of the consonant cluster, not a toneable vowel.
+        // Leading QU is a single consonant, even when no vowel follows it.
         .{ .seeds = &.{ Span.init('q'), Span.init('u') }, .word_start = 0, .word_end = 1, .vowels_start = null, .vowels_end = null, .length = 2 },
         .{ .seeds = &.{ Span.init('q'), Span.init('u'), Span.init('n') }, .word_start = 0, .word_end = 2, .vowels_start = null, .vowels_end = null, .length = 3 },
         .{ .seeds = &.{ Span.init('Q'), Span.init('U'), Span.init('N') }, .word_start = 0, .word_end = 2, .vowels_start = null, .vowels_end = null, .length = 3 },
@@ -4185,6 +4983,36 @@ export fn lex_init(state: *anyopaque) void {
     s.init();
 }
 
+// ABI wrapper for checking if a word as UTF-16 code units is valid for lex_init_utf16_string.
+export fn lex_is_valid_word(utf16_string: [*]const u16, utf16_string_length: u8) bool {
+    // Pointer must not be null.
+    assert(@intFromPtr(utf16_string) != 0);
+    // Ensure the allocated memory is aligned.
+    assert(@intFromPtr(utf16_string) % @alignOf(u16) == 0);
+
+    return State.is_valid_word(utf16_string[0..utf16_string_length]);
+}
+
+// ABI wrapper for initializing allocated memory with an existing word as UTF-16 code units.
+export fn lex_init_utf16_string(
+    state: *anyopaque,
+    utf16_string: [*]const u16,
+    utf16_string_length: u8,
+) void {
+    // State pointer must not be null.
+    assert(@intFromPtr(state) != 0);
+    // Ensure the allocated memory is aligned.
+    assert(@intFromPtr(state) % @alignOf(State) == 0);
+
+    // UTF-16 string pointer must not be null.
+    assert(@intFromPtr(utf16_string) != 0);
+    // Ensure the allocated memory is aligned.
+    assert(@intFromPtr(utf16_string) % @alignOf(u16) == 0);
+
+    const s: *State = @ptrCast(@alignCast(state));
+    s.init_utf16_string(utf16_string[0..utf16_string_length]);
+}
+
 // Needed for the caller to allocate memory for our State.
 export const lex_state_size: usize = @sizeOf(State);
 
@@ -4359,6 +5187,7 @@ const FuzzHarness = struct {
     const metamorphic_operation_count_max = 80;
     const erase_add_count_min = 1;
     const erase_add_count_max = 24;
+    const word_edit_count_max = 80;
 
     const AppOperation = enum(u8) {
         add,
@@ -4489,6 +5318,31 @@ const FuzzHarness = struct {
         return encode_draws(draws);
     }
 
+    // Both word tests draw a length and one value per UTF-16 code unit or ASCII key. If the
+    // word passes the check, draw a count and an operation and character for each edit.
+    fn encode_word_corpus(
+        comptime input: anytype,
+        comptime edits: []const AddBackspacePlan,
+    ) []const u8 {
+        const draws = comptime build: {
+            assert(input.len <= buffer_effective_length);
+            assert(edits.len >= 1 and edits.len <= word_edit_count_max);
+
+            var draws: []const u64 = &.{input.len};
+            for (input) |c| {
+                if (@TypeOf(c) == u8) assert(isAlphabetic(c));
+                draws = draws ++ &[_]u64{c};
+            }
+            draws = draws ++ &[_]u64{edits.len};
+            for (edits) |edit| {
+                assert(isAlphabetic(edit.character));
+                draws = draws ++ &[_]u64{ @intFromEnum(edit.operation), edit.character };
+            }
+            break :build draws;
+        };
+        return encode_draws(draws);
+    }
+
     const Engine = struct {
         raw_pointer: [*]u8,
         visible_buffer: [visible_capacity]u16 = undefined,
@@ -4506,6 +5360,12 @@ const FuzzHarness = struct {
 
         fn deinit(self: *Engine) void {
             std.testing.allocator.rawFree(self.raw_pointer[0..lex_state_size], .fromByteUnits(lex_state_alignment), @returnAddress());
+        }
+
+        fn restore(self: *Engine, word: []const u16) !void {
+            lex_init_utf16_string(self.raw_pointer, word.ptr, @intCast(word.len));
+            try self.append_visible_slice(word);
+            try self.query_invariants();
         }
 
         fn add_app_path(self: *Engine, c: u8) !void {
@@ -4645,6 +5505,41 @@ const FuzzHarness = struct {
         });
     }
 
+    fn choose_edit(smith: *Smith) AddBackspacePlan {
+        return .{
+            .operation = choose_add_backspace_operation(smith),
+            .character = choose_character(smith),
+        };
+    }
+
+    fn choose_word_length(smith: *Smith) u8 {
+        return smith.valueWeighted(u8, &.{
+            .rangeAtMost(u8, 1, 5, 4),
+            .rangeAtMost(u8, 0, buffer_effective_length, 1),
+            .value(u8, buffer_effective_length - 1, 3),
+            .value(u8, buffer_effective_length, 3),
+        });
+    }
+
+    fn choose_word_character(smith: *Smith) u16 {
+        // Favor ASCII to keep most short words restorable. Give Q extra weight before a
+        // possible toned or horned U. The full u16 range supplies occasional invalid units.
+        const weights = comptime build: {
+            var letters: [span_utf16_cases.len]Weight = undefined;
+            for (span_utf16_cases, 0..) |c, i| {
+                letters[i] = .value(u16, c.utf16, 4_000);
+            }
+            break :build [_]Weight{
+                .rangeAtMost(u16, 'A', 'Z', 40_000),
+                .rangeAtMost(u16, 'a', 'z', 40_000),
+                .value(u16, 'Q', 100_000),
+                .value(u16, 'q', 100_000),
+                .rangeAtMost(u16, 0, maxInt(u16), 1),
+            } ++ letters;
+        };
+        return smith.valueWeighted(u16, &weights);
+    }
+
     fn choose_character(smith: *Smith) u8 {
         return smith.valueWeighted(u8, &.{
             .value(u8, 'A', 8),
@@ -4696,7 +5591,7 @@ const FuzzHarness = struct {
 
     fn expect_allowed_replacement(characters: []const u16) !void {
         for (characters) |character| {
-            try std.testing.expect(is_allowed_replacement_character(character));
+            try std.testing.expect(Span.is_valid_utf16(character));
         }
     }
 
@@ -4704,151 +5599,6 @@ const FuzzHarness = struct {
         for (characters) |character| {
             try expectEqual(@as(u16, replacement_sentinel), character);
         }
-    }
-
-    fn is_allowed_replacement_character(character: u16) bool {
-        if ((character >= 'A' and character <= 'Z') or (character >= 'a' and character <= 'z')) {
-            return true;
-        }
-
-        return switch (character) {
-            0x00C0,
-            0x00C1,
-            0x00C2,
-            0x00C3,
-            0x00C8,
-            0x00C9,
-            0x00CA,
-            0x00CC,
-            0x00CD,
-            0x00D2,
-            0x00D3,
-            0x00D4,
-            0x00D5,
-            0x00D9,
-            0x00DA,
-            0x00DD,
-            0x00E0,
-            0x00E1,
-            0x00E2,
-            0x00E3,
-            0x00E8,
-            0x00E9,
-            0x00EA,
-            0x00EC,
-            0x00ED,
-            0x00F2,
-            0x00F3,
-            0x00F4,
-            0x00F5,
-            0x00F9,
-            0x00FA,
-            0x00FD,
-            0x0102,
-            0x0103,
-            0x0110,
-            0x0111,
-            0x0128,
-            0x0129,
-            0x0168,
-            0x0169,
-            0x01A0,
-            0x01A1,
-            0x01AF,
-            0x01B0,
-            0x1EA0,
-            0x1EA1,
-            0x1EA2,
-            0x1EA3,
-            0x1EA4,
-            0x1EA5,
-            0x1EA6,
-            0x1EA7,
-            0x1EA8,
-            0x1EA9,
-            0x1EAA,
-            0x1EAB,
-            0x1EAC,
-            0x1EAD,
-            0x1EAE,
-            0x1EAF,
-            0x1EB0,
-            0x1EB1,
-            0x1EB2,
-            0x1EB3,
-            0x1EB4,
-            0x1EB5,
-            0x1EB6,
-            0x1EB7,
-            0x1EB8,
-            0x1EB9,
-            0x1EBA,
-            0x1EBB,
-            0x1EBC,
-            0x1EBD,
-            0x1EBE,
-            0x1EBF,
-            0x1EC0,
-            0x1EC1,
-            0x1EC2,
-            0x1EC3,
-            0x1EC4,
-            0x1EC5,
-            0x1EC6,
-            0x1EC7,
-            0x1EC8,
-            0x1EC9,
-            0x1ECA,
-            0x1ECB,
-            0x1ECC,
-            0x1ECD,
-            0x1ECE,
-            0x1ECF,
-            0x1ED0,
-            0x1ED1,
-            0x1ED2,
-            0x1ED3,
-            0x1ED4,
-            0x1ED5,
-            0x1ED6,
-            0x1ED7,
-            0x1ED8,
-            0x1ED9,
-            0x1EDA,
-            0x1EDB,
-            0x1EDC,
-            0x1EDD,
-            0x1EDE,
-            0x1EDF,
-            0x1EE0,
-            0x1EE1,
-            0x1EE2,
-            0x1EE3,
-            0x1EE4,
-            0x1EE5,
-            0x1EE6,
-            0x1EE7,
-            0x1EE8,
-            0x1EE9,
-            0x1EEA,
-            0x1EEB,
-            0x1EEC,
-            0x1EED,
-            0x1EEE,
-            0x1EEF,
-            0x1EF0,
-            0x1EF1,
-            0x1EF2,
-            0x1EF3,
-            0x1EF4,
-            0x1EF5,
-            0x1EF6,
-            0x1EF7,
-            0x1EF8,
-            0x1EF9,
-            => true,
-            else => false,
-        };
     }
 };
 
@@ -5170,6 +5920,119 @@ test "fuzz public ABI metamorphic equivalences" {
             "qunf",
             'q',
         ),
+    };
+
+    try std.testing.fuzz({}, Harness.fuzz_one, .{ .corpus = &corpus });
+}
+
+test "fuzz public ABI valid word operation streams" {
+    const Harness = struct {
+        fn fuzz_one(_: void, smith: *std.testing.Smith) !void {
+            var buffer: [buffer_effective_length]u16 = undefined;
+            const word = buffer[0..FuzzHarness.choose_word_length(smith)];
+            for (word) |*c| {
+                c.* = FuzzHarness.choose_word_character(smith);
+            }
+            if (!lex_is_valid_word(word.ptr, @intCast(word.len))) return;
+
+            var engine = try FuzzHarness.Engine.init();
+            defer engine.deinit();
+            try engine.restore(word);
+
+            const count = smith.valueRangeAtMost(u8, 1, FuzzHarness.word_edit_count_max);
+            for (0..count) |_| {
+                try engine.apply_add_backspace(FuzzHarness.choose_edit(smith));
+            }
+        }
+    };
+
+    const tone = [_]FuzzHarness.AddBackspacePlan{.{ .operation = .add, .character = 's' }};
+    const corpus = [_][]const u8{
+        // The word check accepts uơn, but typing cannot produce it.
+        FuzzHarness.encode_word_corpus([_]u16{ 'u', 0x01A1, 'n' }, &tone), // uơn.
+        FuzzHarness.encode_word_corpus([_]u16{ 'h', 'o', 0x00E0 }, &tone), // hoà.
+        FuzzHarness.encode_word_corpus([_]u16{'b'} ** 15, &.{
+            .{ .operation = .add, .character = 'a' },
+            .{ .operation = .backspace, .character = 'a' },
+            .{ .operation = .add, .character = 'o' },
+        }),
+        FuzzHarness.encode_word_corpus([_]u16{'b'} ** 16, &tone),
+        FuzzHarness.encode_word_corpus([_]u16{ 'q', 0x00FA }, &tone), // qú.
+        FuzzHarness.encode_word_corpus([_]u16{ 'Q', 0x01AF }, &tone), // QƯ.
+        FuzzHarness.encode_word_corpus([_]u16{ 'h', 0x00F2, 0x00E1 }, &tone), // hòá.
+        FuzzHarness.encode_word_corpus([_]u16{ 'a', 0x0301 }, &tone), // á (decomposed).
+    };
+
+    try std.testing.fuzz({}, Harness.fuzz_one, .{ .corpus = &corpus });
+}
+
+test "fuzz public ABI valid word equivalences" {
+    const Harness = struct {
+        fn fuzz_one(_: void, smith: *std.testing.Smith) !void {
+            var typed = try FuzzHarness.Engine.init();
+            defer typed.deinit();
+            const key_count = FuzzHarness.choose_word_length(smith);
+            for (0..key_count) |_| {
+                try typed.add_app_path(FuzzHarness.choose_character(smith));
+            }
+
+            const word = typed.visible_word();
+            if (!lex_is_valid_word(word.ptr, @intCast(word.len))) return;
+
+            var restored = try FuzzHarness.Engine.init();
+            defer restored.deinit();
+            try restored.restore(word);
+
+            const count = smith.valueRangeAtMost(u8, 1, FuzzHarness.word_edit_count_max);
+            for (0..count) |_| {
+                const edit = FuzzHarness.choose_edit(smith);
+                try typed.apply_add_backspace(edit);
+                try restored.apply_add_backspace(edit);
+                try std.testing.expectEqualSlices(
+                    u16,
+                    typed.visible_word(),
+                    restored.visible_word(),
+                );
+            }
+        }
+    };
+
+    const corpus = [_][]const u8{
+        // Apply a tone to tiêng, erase the final g, then change the tone.
+        FuzzHarness.encode_word_corpus("tieeng", &.{
+            .{ .operation = .add, .character = 's' },
+            .{ .operation = .backspace, .character = 'a' },
+            .{ .operation = .add, .character = 'f' },
+        }),
+        // Expose QU before adding a vowel and a tone.
+        FuzzHarness.encode_word_corpus("qun", &.{
+            .{ .operation = .backspace, .character = 'a' },
+            .{ .operation = .add, .character = 'a' },
+            .{ .operation = .add, .character = 's' },
+        }),
+        FuzzHarness.encode_word_corpus("nuowcs", &.{
+            .{ .operation = .add, .character = 'z' },
+        }),
+        // The word check rejects áA after canceling the circumflex.
+        FuzzHarness.encode_word_corpus("aAsA", &.{
+            .{ .operation = .add, .character = 'a' },
+        }),
+        // Literal input from F: 'fa' + 'a' -> 'faa', not 'fâ'.
+        FuzzHarness.encode_word_corpus("fa", &.{
+            .{ .operation = .add, .character = 'a' },
+        }),
+        // Literal input from a leading Z: 'za' + 'a' -> 'zaa', not 'zâ'.
+        FuzzHarness.encode_word_corpus("za", &.{
+            .{ .operation = .add, .character = 'a' },
+        }),
+        // Literal input from a canceled tone: 'test' + 's' -> 'tests', not 'tést'.
+        FuzzHarness.encode_word_corpus("tesst", &.{
+            .{ .operation = .add, .character = 's' },
+        }),
+        // QU is a single consonant, so the S in qus has no vowel to tone.
+        FuzzHarness.encode_word_corpus("qus", &.{
+            .{ .operation = .add, .character = 'a' },
+        }),
     };
 
     try std.testing.fuzz({}, Harness.fuzz_one, .{ .corpus = &corpus });
