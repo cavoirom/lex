@@ -490,7 +490,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let event_mask =
             (CGEventMask(1) << CGEventType.keyDown.rawValue)
-            | (CGEventMask(1) << CGEventType.mouseMoved.rawValue)
             | (CGEventMask(1) << CGEventType.leftMouseDown.rawValue)
             | (CGEventMask(1) << CGEventType.leftMouseUp.rawValue)
             | (CGEventMask(1) << CGEventType.rightMouseDown.rawValue)

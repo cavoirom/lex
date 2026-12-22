@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Buffer desync when press backspace on Safari address bar with autocompletion available.
 - Could not type Vietnamese in Safari when the input has inline completion.
 
+### Changed
+
+- Lock is no longer block mouse movement, mouse can move freely on the screen and trigger mouse
+  hover but click is still blocked.
+
 ## 0.2.3
 
 ### Changed
@@ -45,7 +50,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Wrong handling for _QU_, this is a consonant, but the program allows putting _tone_ for _U_ in case: `qunf`.
+- Wrong handling for _QU_, this is a consonant, but the program allows putting _tone_ for _U_ in
+  case: `qunf`.
 
 ### Added
 
