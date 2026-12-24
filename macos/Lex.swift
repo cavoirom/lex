@@ -116,6 +116,22 @@ private final class LexEngine {
     }
 }
 
+private func menu_bar_image(_ name: String, fallback: String) -> NSImage {
+    if let url = Bundle.main.url(forResource: name, withExtension: "svg"),
+       let image = NSImage(contentsOf: url) {
+        image.size = NSSize(width: 20, height: 20)
+        image.isTemplate = true
+        return image
+    }
+
+    // A manual swiftc build can omit the bundle resources.
+    guard let image = NSImage(systemSymbolName: fallback, accessibilityDescription: nil) else {
+        fatalError("Missing menu bar image: \(name)")
+    }
+    image.isTemplate = true
+    return image
+}
+
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     static let accessibility_selection_replacement_applications: Set<String> = [
         "com.apple.Safari",
@@ -127,36 +143,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let engine = LexEngine()
     private var status_item: NSStatusItem?
-    private let telex_image: NSImage = {
-        guard let image = NSImage(
-            systemSymbolName: "pencil",
-            accessibilityDescription: "Lex - Telex input"
-        ) else {
-            fatalError("Missing required system symbol: pencil")
-        }
-        image.isTemplate = true
-        return image
-    }()
-    private let literal_image: NSImage = {
-        guard let image = NSImage(
-            systemSymbolName: "pencil.slash",
-            accessibilityDescription: "Lex - Literal input"
-        ) else {
-            fatalError("Missing required system symbol: pencil.slash")
-        }
-        image.isTemplate = true
-        return image
-    }()
-    private let input_locked_image: NSImage = {
-        guard let image = NSImage(
-            systemSymbolName: "lock.fill",
-            accessibilityDescription: "Lex - Input locked"
-        ) else {
-            fatalError("Missing required system symbol: lock.fill")
-        }
-        image.isTemplate = true
-        return image
-    }()
+    private let telex_image = menu_bar_image("lex-menu-bar", fallback: "pencil")
+    private let literal_image = menu_bar_image("lex-menu-bar-off", fallback: "pencil.slash")
+    private let input_locked_image = menu_bar_image("lex-menu-bar-locked", fallback: "lock.fill")
     private let telex_sound: NSSound = {
         guard let sound = NSSound(named: "Pop") else {
             fatalError("Missing required system sound: Pop")

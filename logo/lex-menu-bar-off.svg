@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1090 -1113 2180 2180" width="20" height="20">
+  <title>Lex - Input off</title>
+  <!-- Template image: the outlines of lex-menu-bar.svg with "L" and "e" dimmed behind a disc.
+       The canvas is 20 pt in all lex-menu-bar files, so the letters stay in the same place. -->
+  <!-- Keep 0.5 pt (54.5 units) clear around the 401.48 unit radius. -->
+  <clipPath id="disc-gap">
+    <path clip-rule="evenodd" d="M-100 -100 H1600 V1600 H-100 Z
+          M1495.98 1040 A455.98 455.98 0 1 1 584.02 1040 A455.98 455.98 0 1 1 1495.98 1040 Z"/>
+  </clipPath>
+  <g transform="rotate(36) translate(-680 -680)">
+    <g clip-path="url(#disc-gap)" fill-opacity=".5">
+      <path id="L" d="M0 0 H144 V1054 A162 162 0 0 0 306 1216 H640 V1360 H306
+                      A306 306 0 0 1 0 1054 Z"/>
+      <path id="e" transform="translate(1040 320)" fill-rule="evenodd"
+            d="M316.53 47 H-190.28 A196 196 0 0 0 150.14 126 L245.13 205.69
+               A320 320 0 1 1 316.53 47 Z
+               M-183.45 -69 H183.45 A196 196 0 0 0 -183.45 -69 Z"/>
+    </g>
+    <!-- Scale the disc and cutout around the x so the bottom meets the lock at y = 1441.48. -->
+    <path id="x" fill-rule="evenodd"
+          transform="translate(1040 1040) rotate(-36) scale(.80296) translate(-1040 -1040)"
+          d="M1540 1040 A500 500 0 1 1 540 1040 A500 500 0 1 1 1540 1040 Z
+             M821.8 720 L1040 938.2 L1258.2 720 L1360 821.8 L1141.8 1040
+             L1360 1258.2 L1258.2 1360 L1040 1141.8 L821.8 1360
+             L720 1258.2 L938.2 1040 L720 821.8 Z"/>
+  </g>
+</svg>

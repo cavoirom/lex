@@ -72,8 +72,8 @@ pub fn build(b: *std.Build) void {
     };
     const swift_target = b.fmt("{s}-apple-macosx26.0", .{swift_arch});
 
-    // Ensure the bundle's executable directory exists before swiftc writes to it.
-    const mkdir = b.addSystemCommand(&.{ "mkdir", "-p", "macos/Lex.app/Contents/MacOS" });
+    const resources = "macos/Lex.app/Contents/Resources";
+    const mkdir = b.addSystemCommand(&.{ "mkdir", "-p", "macos/Lex.app/Contents/MacOS", resources });
     mkdir.has_side_effects = true;
 
     // Re-pack the archive (workaround for non-8-byte-aligned archive members
@@ -96,6 +96,38 @@ pub fn build(b: *std.Build) void {
     const strip_sig = b.addSystemCommand(&.{ "rm", "-rf", "macos/Lex.app/Contents/_CodeSignature" });
     strip_sig.has_side_effects = true;
 
+    // Compile the Icon Composer package before signing. Info.plist names the Lex asset.
+    const app_icon = b.addSystemCommand(&.{
+        "xcrun",
+        "actool",
+        "logo/Lex.icon",
+        "--app-icon",
+        "Lex",
+        "--platform",
+        "macosx",
+        "--target-device",
+        "mac",
+        "--minimum-deployment-target",
+        "26.0",
+        "--compile",
+        resources,
+        "--output-partial-info-plist",
+    });
+    _ = app_icon.addOutputFileArg("icon-info.plist");
+    app_icon.step.dependOn(&mkdir.step);
+    app_icon.step.dependOn(&strip_sig.step);
+    app_icon.has_side_effects = true;
+
+    const menu_icons = b.addSystemCommand(&.{
+        "cp",
+        "logo/lex-menu-bar.svg",
+        "logo/lex-menu-bar-off.svg",
+        "logo/lex-menu-bar-locked.svg",
+        resources,
+    });
+    menu_icons.step.dependOn(&app_icon.step);
+    menu_icons.has_side_effects = true;
+
     // Compile Swift and statically link liblex.
     const swiftc = b.addSystemCommand(&.{
         "swiftc",
@@ -114,12 +146,13 @@ pub fn build(b: *std.Build) void {
     swiftc.step.dependOn(&strip_sig.step);
     swiftc.has_side_effects = true;
 
-    // app-unsigned: stop after swiftc, leaving the bundle unsigned.
+    // app-unsigned: stop after compile the binary and icons, leaving the bundle unsigned.
     app_unsigned_step.dependOn(&swiftc.step);
+    app_unsigned_step.dependOn(&menu_icons.step);
 
     // app: ad-hoc codesign the bundle.
     const codesign = b.addSystemCommand(&.{ "codesign", "-f", "-s", "-", "macos/Lex.app" });
-    codesign.step.dependOn(&swiftc.step);
+    codesign.step.dependOn(app_unsigned_step);
     codesign.has_side_effects = true;
     app_step.dependOn(&codesign.step);
 

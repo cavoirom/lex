@@ -33,8 +33,11 @@ targets:
     platform: iOS
     sources:
       - path: Lex.swift
+      # Icon Composer package shared with the macOS app.
+      - path: ../../../logo/Lex.icon
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: Lex
         PRODUCT_BUNDLE_IDENTIFIER: com.cavoirom.lex.ios
         GENERATE_INFOPLIST_FILE: NO
     info:

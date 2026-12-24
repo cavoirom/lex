@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lex · Logo and icon construction guidelines</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--foreground, CanvasText);
+      --secondary: var(--muted-foreground, color-mix(in srgb, CanvasText 66%, Canvas));
+      --rule: var(--border, color-mix(in srgb, CanvasText 16%, Canvas));
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--background, Canvas);
+      color: var(--ink);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'DejaVu Sans', sans-serif;
+    }
+    main { max-width: 900px; margin: auto; padding: clamp(12px, 3vw, 28px); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(20px, 3vw, 26px); letter-spacing: -.04em; }
+    h2, summary { font-size: 14px; font-weight: 600; }
+    .caption, figcaption { color: var(--secondary); font-size: 12px; }
+    .heading, .buttons { display: flex; align-items: center; gap: 4px; }
+    .heading { justify-content: space-between; flex-wrap: wrap; margin: 18px 0 7px; }
+    button {
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 5px 9px;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover, button[aria-pressed=true] { background: color-mix(in srgb, currentColor 8%, transparent); }
+    button[aria-pressed=true], #guides { border-color: var(--rule); }
+    .pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      box-shadow: 0 0 0 1px var(--rule);
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 6px;
+    }
+    .light { color: #000; background: #fff; --guide: #0084b5; }
+    .dark { color: #fff; background: #191b20; --guide: #83dbff; }
+    svg { display: block; fill: currentColor; }
+    .definitions { position: absolute; width: 0; height: 0; }
+    figure { margin: 0; text-align: center; }
+    figcaption { color: inherit; opacity: .78; font-size: 11px; }
+    .mark { padding: 12px 0 8px; }
+    .mark svg { width: clamp(96px, 19vw, 132px); margin: 0 auto 5px; }
+    .construction { display: none; fill: none; stroke: var(--guide); stroke-width: 13; }
+    .guided .construction { display: inline; }
+    .apps { display: flex; justify-content: center; align-items: center; gap: min(3vw, 28px); padding: 16px 0; }
+    .apps.light {
+      color: color(display-p3 .09020 .09020 .10196);
+      background: #d4dee9;
+      --surface: linear-gradient(white, color(display-p3 .88627 .88627 .90980));
+    }
+    .apps.dark {
+      color: color(display-p3 .94902 .94902 .96863);
+      background: #454f62;
+      --surface: linear-gradient(color(display-p3 .20392 .20392 .21961), color(display-p3 .07843 .07843 .08627));
+    }
+    .apps svg {
+      width: clamp(66px, 13vw, 94px);
+      background: var(--surface);
+      border-radius: 23%;
+      box-shadow: 0 3px 5px #0002, 0 1px 2px #0001, inset 0 1px 1px #fff5;
+    }
+    .apps svg:nth-child(2) { width: clamp(32px, 6.5vw, 47px); }
+    .apps svg:nth-child(3) { width: clamp(18px, 3.25vw, 24px); }
+    .menu { container-type: inline-size; }
+    .menu.light { background: #e6edf4; }
+    .menu.dark { background: #252c37; }
+    .light .bar { background: #f5f7fa; }
+    .dark .bar { background: #12161e; }
+    /* At 2× the reference bar is 66 px high. Lex, DV and Wi-Fi are 82 px apart. */
+    .bar { height: 33px; display: flex; align-items: center; justify-content: center; }
+    .bar > * { flex: none; }
+    .bar .input { width: 20px; height: 20px; }
+    .layout {
+      margin-left: 20px;
+      width: 22px;
+      height: 16px;
+      border: 1.3px solid;
+      border-radius: 5px;
+      font: 600 10px/14px -apple-system, 'DejaVu Sans', sans-serif;
+      text-box: trim-both cap alphabetic;
+      align-content: center;
+      text-align: center;
+    }
+    .wifi { margin-left: 21.5px; }
+    .bluetooth { margin-left: 22px; }
+    .battery { margin-left: 19px; }
+    .controls { margin-left: 24px; }
+    .time { margin-left: 22px; font-size: 13px; font-variant-numeric: tabular-nums; }
+    /* On narrow screens, remove neighboring items instead of shrinking the artwork. */
+    @container (max-width: 298px) { .time { display: none; } }
+    @container (max-width: 235px) { .controls { display: none; } }
+    @container (max-width: 196px) { .battery { display: none; } }
+    @container (max-width: 160px) { .bluetooth { display: none; } }
+    .states { display: flex; justify-content: space-evenly; position: relative; padding: 12px 0 9px; }
+    .states figure { width: 31%; }
+    .states svg { width: min(26cqw, 62px); margin: 0 auto 5px; }
+    /* The common bottom edge is 18.508 pt from the top of the 20 pt canvas. */
+    .guided .states::after {
+      content: '';
+      position: absolute;
+      inset: calc(12px + min(26cqw, 62px) * .92538) 5% auto;
+      border-top: 1px dashed var(--guide);
+    }
+    details { border-top: 1px solid var(--rule); margin-top: 20px; padding-top: 14px; }
+    summary { cursor: pointer; }
+    dl { display: grid; grid-template-columns: 23% 1fr; gap: 14px 20px; }
+    dt { font-weight: 600; }
+    dd { margin: 0; text-wrap: pretty; }
+    @media (max-width: 580px) {
+      dl { display: block; }
+      dt { margin: 14px 0 3px; }
+      .buttons { gap: 0; }
+      button { padding-inline: 6px; }
+      .states figcaption { font-size: 10px; }
+    }
+    @media print {
+      :root { color-scheme: light; print-color-adjust: exact; }
+      button { display: none; }
+      section, dt { break-inside: avoid; }
+      dt { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <!-- The embedded outlines match the SVG files in this directory. The logo and app icon share paths. -->
+  <svg class="definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <g id="lettering" transform="rotate(36) translate(-680 -680)">
+        <path d="M0 0 H112 V1054 A194 194 0 0 0 306 1248 H640 V1360 H306 A306 306 0 0 1 0 1054 Z"/>
+        <path transform="translate(1040 320)" fill-rule="evenodd"
+              d="M318.19 34 H-210 C-195 147 -113 222 2 222 C85 222 144 180 183 120
+                 L257.488 190 A320 320 0 0 1 0 320 A320 320 0 0 1 0 -320
+                 A320 320 0 0 1 320 0 A320 320 0 0 1 318.19 34 Z
+                 M-208 -56 H208 C189 -155 109 -222 0 -222 S-189 -155 -208 -56 Z"/>
+        <path d="M799.2 720 L1040 960.8 L1280.8 720 L1360 799.2 L1119.2 1040
+                 L1360 1280.8 L1280.8 1360 L1040 1119.2 L799.2 1360
+                 L720 1280.8 L960.8 1040 L720 799.2 Z"/>
+      </g>
+      <g id="square" transform="rotate(36) translate(-680 -680)">
+        <rect width="1360" height="1360"/>
+        <path d="M640 0V1360 M720 0V1360 M720 640H1360 M720 720H1360" stroke-dasharray="34 19"/>
+      </g>
+      <g id="app-mark" transform="translate(512 512) scale(.4)"><use href="#lettering"/></g>
+
+      <g id="menu-letters">
+        <path d="M0 0 H144 V1054 A162 162 0 0 0 306 1216 H640 V1360 H306 A306 306 0 0 1 0 1054 Z"/>
+        <path transform="translate(1040 320)" fill-rule="evenodd"
+              d="M316.53 47 H-190.28 A196 196 0 0 0 150.14 126 L245.13 205.69
+                 A320 320 0 1 1 316.53 47 Z
+                 M-183.45 -69 H183.45 A196 196 0 0 0 -183.45 -69 Z"/>
+      </g>
+      <clipPath id="disc-gap">
+        <path clip-rule="evenodd" d="M-100 -100 H1600 V1600 H-100 Z
+              M1495.98 1040 A455.98 455.98 0 1 1 584.02 1040 A455.98 455.98 0 1 1 1495.98 1040 Z"/>
+      </clipPath>
+      <clipPath id="lock-gap">
+        <path clip-rule="evenodd" transform="rotate(-36 1040 1040)"
+              d="M-1000 -1000 H3000 V3000 H-1000 Z
+                 M710.5 774.60425 V731.48 A329.5 329.5 0 0 1 1369.5 731.48 V774.60425
+                 A164.5 164.5 0 0 1 1484.5 931.48 V1331.48 A164.5 164.5 0 0 1 1320 1495.98 H760
+                 A164.5 164.5 0 0 1 595.5 1331.48 V931.48 A164.5 164.5 0 0 1 710.5 774.60425 Z"/>
+      </clipPath>
+      <g id="on" transform="rotate(36) translate(-680 -680)">
+        <use href="#menu-letters"/>
+        <path d="M821.8 720 L1040 938.2 L1258.2 720 L1360 821.8 L1141.8 1040
+                 L1360 1258.2 L1258.2 1360 L1040 1141.8 L821.8 1360
+                 L720 1258.2 L938.2 1040 L720 821.8 Z"/>
+      </g>
+      <g id="off" transform="rotate(36) translate(-680 -680)">
+        <use href="#menu-letters" clip-path="url(#disc-gap)" fill-opacity=".5"/>
+        <path fill-rule="evenodd" transform="translate(1040 1040) rotate(-36) scale(.80296) translate(-1040 -1040)"
+              d="M1540 1040 A500 500 0 1 1 540 1040 A500 500 0 1 1 1540 1040 Z
+                 M821.8 720 L1040 938.2 L1258.2 720 L1360 821.8 L1141.8 1040
+                 L1360 1258.2 L1258.2 1360 L1040 1141.8 L821.8 1360
+                 L720 1258.2 L938.2 1040 L720 821.8 Z"/>
+      </g>
+      <g id="locked" transform="rotate(36) translate(-680 -680)">
+        <use href="#menu-letters" clip-path="url(#lock-gap)" fill-opacity=".5"/>
+        <path transform="rotate(-36 1040 1040)" fill-rule="evenodd"
+              d="M765 821.48 V731.48 A275 275 0 0 1 1315 731.48 V821.48 H1320
+                 A110 110 0 0 1 1430 931.48 V1331.48 A110 110 0 0 1 1320 1441.48 H760
+                 A110 110 0 0 1 650 1331.48 V931.48 A110 110 0 0 1 760 821.48 Z
+                 M890 821.48 H1190 V731.48 A150 150 0 0 0 890 731.48 Z"/>
+      </g>
+    </defs>
+  </svg>
+
+  <main>
+    <header>
+      <h1>Lex construction guidelines</h1>
+      <p>Keep the square layout and the 36° clockwise tilt across all sizes and appearances.</p>
+    </header>
+    <section>
+      <div class="heading">
+        <h2>Print and web</h2>
+        <button id="guides" aria-pressed="false">Show guides</button>
+      </div>
+      <div class="pair">
+        <figure class="light mark">
+          <svg viewBox="-970 -970 1940 1940" role="img" aria-label="Black Lex logo">
+            <use href="#lettering"/><use class="construction" href="#square"/>
+          </svg>
+          <figcaption>lex.svg</figcaption>
+        </figure>
+        <figure class="dark mark">
+          <svg viewBox="-970 -970 1940 1940" role="img" aria-label="White Lex logo">
+            <use href="#lettering"/><use class="construction" href="#square"/>
+          </svg>
+          <figcaption>lex-white.svg</figcaption>
+        </figure>
+      </div>
+    </section>
+    <section>
+      <div class="heading"><h2>macOS and iOS</h2><span class="caption">Lex.icon</span></div>
+      <div class="pair">
+        <div class="light apps" role="img" aria-label="Light app icon at three sizes">
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+        </div>
+        <div class="dark apps" role="img" aria-label="Dark app icon at three sizes">
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+          <svg viewBox="0 0 1024 1024"><use href="#app-mark"/></svg>
+        </div>
+      </div>
+      <p class="caption">These previews approximate the mask and lighting that Apple applies.</p>
+    </section>
+    <section>
+      <div class="heading">
+        <h2>macOS menu bar</h2>
+        <div class="buttons" role="group" aria-label="Preview input state">
+          <button data-mode="on" aria-pressed="true">On</button>
+          <button data-mode="off" aria-pressed="false">Off</button>
+          <button data-mode="locked" aria-pressed="false">Locked</button>
+        </div>
+      </div>
+      <template id="menu-example">
+        <div class="bar" aria-hidden="true">
+          <svg class="input" viewBox="-1090 -1113 2180 2180"><use href="#on"/></svg>
+          <span class="layout">DV</span>
+          <svg class="wifi" width="17" height="13" viewBox="0 0 17 13">
+            <path d="M1.2 4.3a11 11 0 0 1 14.6 0 M3.95 7.4a7 7 0 0 1 9.1 0"
+                  fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M8.5 12.5 6 10Q8.5 7.5 11 10Z"/>
+          </svg>
+          <svg class="bluetooth" width="9" height="15" viewBox="0 0 9 15">
+            <path d="M.6 4.3 8 11.1 4.3 14V1L8 4 .6 10.6" fill="none" stroke="currentColor"
+                  stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+          <svg class="battery" width="26" height="14" viewBox="0 0 26 14">
+            <path d="M11.5 1H4Q0 1 0 5V9Q0 13 4 13H8L10 9H5Z M15 1H19Q23 1 23 5V9Q23 13 19 13H11.5L18 5H13Z M24 5V9Q27 7 24 5"/>
+            <path d="M14 0 7.5 8H12L9 14 15.5 6H11Z"/>
+          </svg>
+          <svg class="controls" width="13" height="14" viewBox="0 0 13 14">
+            <rect x=".5" y="1" width="12" height="5" rx="2.5" stroke="currentColor" fill="none"/>
+            <rect x="1.5" y="2" width="5" height="3" rx="1.5"/>
+            <path fill-rule="evenodd" d="M3 8H10A3 3 0 0 1 10 14H3A3 3 0 0 1 3 8Z M8 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+          </svg>
+          <span class="time">13:44</span>
+        </div>
+        <div class="states">
+          <figure><svg viewBox="-1090 -1113 2180 2180"><use href="#on"/></svg><figcaption>On</figcaption></figure>
+          <figure><svg viewBox="-1090 -1113 2180 2180"><use href="#off"/></svg><figcaption>Off</figcaption></figure>
+          <figure><svg viewBox="-1090 -1113 2180 2180"><use href="#locked"/></svg><figcaption>Locked</figcaption></figure>
+        </div>
+      </template>
+      <div class="pair">
+        <div class="light menu" role="group" aria-label="Light menu bar"></div>
+        <div class="dark menu" role="group" aria-label="Dark menu bar"></div>
+      </div>
+      <p class="caption">Switch states in the two simulated menu bars. The larger views below each bar show badge alignment.</p>
+    </section>
+    <details open>
+      <summary>Construction and usage rules</summary>
+      <dl>
+        <dt>Letter shapes</dt>
+        <dd>Use the approved NeXT-inspired SVG outlines instead of a font. Keep the rounded bend of the L,
+          the circular e and the two equal, square-cut strokes of the x. They cross at 90°.</dd>
+        <dt>Square layout</dt>
+        <dd>Start with a 1360 × 1360 square. The L fills the 640 × 1360 left column. The e and x each
+          fill a 640 × 640 cell on the right. Leave 80 units between columns and between the two cells.
+          Rotate the entire square 36° clockwise around (680, 680). Omit the guides from the artwork.</dd>
+        <dt>Standalone logo</dt>
+        <dd>Use black on light backgrounds and white on dark backgrounds. Keep the background transparent.
+          Scale uniformly. Do not add borders, gradients, shadows or other effects.</dd>
+        <dt>App icon</dt>
+        <dd>Use one Icon Composer package for macOS 27 and iOS 27. Center the standalone paths at (512, 512)
+          on a 1024 × 1024 canvas at 40% scale. Use near-black lettering on a white to light gray gradient,
+          near-white lettering on a charcoal to near-black gradient and white lettering for tinting.
+          Leave the mask, highlights and shadows to the system.</dd>
+        <dt>Menu bar scale</dt>
+        <dd>Use heavier strokes on the same 20 × 20 pt template canvas for all three states. Let macOS
+          set the color. In the reference screenshot, the visible Off mark measures about 15 × 17 pt.
+          The preview uses a 33 pt bar with 41 pt between the centers of Lex and DV. Keep this spacing
+          outside the SVG.</dd>
+        <dt>Input states</dt>
+        <dd>Keep the L and e in place. On shows all letters at full opacity. Off and Locked dim the L
+          and e to 50%. For Off, turn the x upright and cut it out of a solid circle. Scale the circle
+          and x together. For Locked, replace the entire badge with an upright padlock.</dd>
+        <dt>Badge alignment</dt>
+        <dd>Keep both centers of gravity at the original x center (1040, 1040) before rotation. Align
+          the bottom edges of the circle and lock. Air .5 means a 0.5 pt transparent gap between each
+          badge and the adjacent letters. Clip the letters to make the gap. Do not move them.</dd>
+      </dl>
+    </details>
+  </main>
+  <script>
+    const example = document.getElementById('menu-example');
+    for (const menu of document.querySelectorAll('.menu')) {
+      menu.append(example.content.cloneNode(true));
+    }
+    const buttons = document.querySelectorAll('[data-mode]');
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        for (const item of buttons) item.setAttribute('aria-pressed', item === button);
+        for (const icon of document.querySelectorAll('.input use')) {
+          icon.setAttribute('href', '#' + button.dataset.mode);
+        }
+      });
+    }
+    const guides = document.getElementById('guides');
+    guides.addEventListener('click', () => {
+      const visible = document.body.classList.toggle('guided');
+      guides.setAttribute('aria-pressed', visible);
+      guides.textContent = visible ? 'Hide guides' : 'Show guides';
+    });
+  </script>
+</body>
+</html>

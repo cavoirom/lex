@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1090 -1113 2180 2180" width="20" height="20">
+  <title>Lex - Input locked</title>
+  <!-- Template image: the outlines of lex-menu-bar.svg with "L" and "e" dimmed behind a lock.
+       The canvas is 20 pt in all lex-menu-bar files, so the letters stay in the same place. -->
+  <!-- Keep 0.5 pt (54.5 units) clear around the shackle and body. -->
+  <clipPath id="lock-gap">
+    <path clip-rule="evenodd" transform="rotate(-36 1040 1040)"
+          d="M-1000 -1000 H3000 V3000 H-1000 Z
+             M710.5 774.60425 V731.48 A329.5 329.5 0 0 1 1369.5 731.48 V774.60425
+             A164.5 164.5 0 0 1 1484.5 931.48 V1331.48 A164.5 164.5 0 0 1 1320 1495.98 H760
+             A164.5 164.5 0 0 1 595.5 1331.48 V931.48 A164.5 164.5 0 0 1 710.5 774.60425 Z"/>
+  </clipPath>
+  <g transform="rotate(36) translate(-680 -680)">
+    <g clip-path="url(#lock-gap)" fill-opacity=".5">
+      <path id="L" d="M0 0 H144 V1054 A162 162 0 0 0 306 1216 H640 V1360 H306
+                      A306 306 0 0 1 0 1054 Z"/>
+      <path id="e" transform="translate(1040 320)" fill-rule="evenodd"
+            d="M316.53 47 H-190.28 A196 196 0 0 0 150.14 126 L245.13 205.69
+               A320 320 0 1 1 316.53 47 Z
+               M-183.45 -69 H183.45 A196 196 0 0 0 -183.45 -69 Z"/>
+    </g>
+    <!-- The center of gravity of the lock is the center of the "x": 1040 1040. -->
+    <path id="lock" transform="rotate(-36 1040 1040)" fill-rule="evenodd"
+          d="M765 821.48 V731.48 A275 275 0 0 1 1315 731.48 V821.48 H1320
+             A110 110 0 0 1 1430 931.48 V1331.48 A110 110 0 0 1 1320 1441.48 H760
+             A110 110 0 0 1 650 1331.48 V931.48 A110 110 0 0 1 760 821.48 Z
+             M890 821.48 H1190 V731.48 A150 150 0 0 0 890 731.48 Z"/>
+  </g>
+</svg>
