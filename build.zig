@@ -2,8 +2,9 @@ const std = @import("std");
 const OptimizeMode = std.builtin.OptimizeMode;
 
 pub fn build(b: *std.Build) void {
-    // Production builds always use ReleaseFast for maximum runtime performance (see AGENTS.md).
-    const optimize: OptimizeMode = .ReleaseFast;
+    // Production builds always use ReleaseSafe to stop the application instead of doing wrong (see
+    // AGENTS.md).
+    const optimize: OptimizeMode = .ReleaseSafe;
 
     const host = b.graph.host;
     const host_arch = host.result.cpu.arch;
@@ -33,8 +34,8 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/lex.zig"),
             .target = host,
-            // Debug builds retain safety checks and diagnostics that the
-            // performance-focused ReleaseFast production build omits.
+            // Debug builds give better diagnostics than the optimized ReleaseSafe
+            // production build.
             .optimize = .Debug,
             // Zig 0.16.0's fuzz test runner does not compile with Debug error tracing enabled.
             .error_tracing = false,

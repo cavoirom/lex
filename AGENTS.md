@@ -79,4 +79,4 @@ lex/
   - Every `State.add` action must decide the value for `State.buffer_modification_index` because the
     caller will need it to calculate synthetic backspaces.
   - Rewrite C header `lex.h` as a part of the edit for `lex.zig` when we changed the C ABI.
-- On production build, always use `ReleaseFast` for maximum runtime performance.
+- On production build, always use `ReleaseSafe` to stop the application instead of doing wrong.
